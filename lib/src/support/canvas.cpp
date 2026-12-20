@@ -19,6 +19,16 @@ namespace cycfi { namespace elements
    // Process-wide flush counter (see canvas::flush_generation).
    std::uint64_t canvas::_flush_gen = 0;
 
+   namespace
+   {
+      // 0〜1 の色成分を 8bit へ。color::level() などで 1 を超えた値や負の値が来ても
+      // 範囲外の float→uint8_t 変換 (未定義動作。実際には値が回り込んで色が化ける) にしない
+      inline uint8_t to_u8(float v)
+      {
+         return uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+      }
+   }
+
    void canvas::set_text_backend(std::shared_ptr<elements::text_backend> b)
    {
       _text_backend = std::move(b);
@@ -209,10 +219,10 @@ namespace cycfi { namespace elements
       if (auto* c = std::get_if<color>(&_state.fill_style_data))
       {
          shape->fill(
-            uint8_t(c->red * 255),
-            uint8_t(c->green * 255),
-            uint8_t(c->blue * 255),
-            uint8_t(c->alpha * ga * 255)
+            to_u8(c->red),
+            to_u8(c->green),
+            to_u8(c->blue),
+            to_u8(c->alpha * ga)
          );
       }
       else if (auto* gd = std::get_if<gradient_data>(&_state.fill_style_data))
@@ -227,10 +237,10 @@ namespace cycfi { namespace elements
             {
                stops.push_back({
                   cs.offset,
-                  uint8_t(cs.color.red * 255),
-                  uint8_t(cs.color.green * 255),
-                  uint8_t(cs.color.blue * 255),
-                  uint8_t(cs.color.alpha * ga * 255)
+                  to_u8(cs.color.red),
+                  to_u8(cs.color.green),
+                  to_u8(cs.color.blue),
+                  to_u8(cs.color.alpha * ga)
                });
             }
             grad->colorStops(stops.data(), stops.size());
@@ -249,10 +259,10 @@ namespace cycfi { namespace elements
             {
                stops.push_back({
                   cs.offset,
-                  uint8_t(cs.color.red * 255),
-                  uint8_t(cs.color.green * 255),
-                  uint8_t(cs.color.blue * 255),
-                  uint8_t(cs.color.alpha * ga * 255)
+                  to_u8(cs.color.red),
+                  to_u8(cs.color.green),
+                  to_u8(cs.color.blue),
+                  to_u8(cs.color.alpha * ga)
                });
             }
             grad->colorStops(stops.data(), stops.size());
@@ -269,10 +279,10 @@ namespace cycfi { namespace elements
       if (auto* c = std::get_if<color>(&_state.stroke_style_data))
       {
          shape->strokeFill(
-            uint8_t(c->red * 255),
-            uint8_t(c->green * 255),
-            uint8_t(c->blue * 255),
-            uint8_t(c->alpha * ga * 255)
+            to_u8(c->red),
+            to_u8(c->green),
+            to_u8(c->blue),
+            to_u8(c->alpha * ga)
          );
       }
       else if (auto* gd = std::get_if<gradient_data>(&_state.stroke_style_data))
@@ -287,10 +297,10 @@ namespace cycfi { namespace elements
             {
                stops.push_back({
                   cs.offset,
-                  uint8_t(cs.color.red * 255),
-                  uint8_t(cs.color.green * 255),
-                  uint8_t(cs.color.blue * 255),
-                  uint8_t(cs.color.alpha * ga * 255)
+                  to_u8(cs.color.red),
+                  to_u8(cs.color.green),
+                  to_u8(cs.color.blue),
+                  to_u8(cs.color.alpha * ga)
                });
             }
             grad->colorStops(stops.data(), stops.size());
@@ -308,10 +318,10 @@ namespace cycfi { namespace elements
             {
                stops.push_back({
                   cs.offset,
-                  uint8_t(cs.color.red * 255),
-                  uint8_t(cs.color.green * 255),
-                  uint8_t(cs.color.blue * 255),
-                  uint8_t(cs.color.alpha * ga * 255)
+                  to_u8(cs.color.red),
+                  to_u8(cs.color.green),
+                  to_u8(cs.color.blue),
+                  to_u8(cs.color.alpha * ga)
                });
             }
             grad->colorStops(stops.data(), stops.size());
@@ -1006,7 +1016,7 @@ namespace cycfi { namespace elements
       if (_state.global_alpha < 1.0f)
       {
          float ga = _state.global_alpha < 0.0f ? 0.0f : _state.global_alpha;
-         pic->opacity(uint8_t(ga * 255));
+         pic->opacity(to_u8(ga));
       }
 
       _tvg_canvas->add(pic);
