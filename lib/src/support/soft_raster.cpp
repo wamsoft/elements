@@ -1,0 +1,613 @@
+/*=============================================================================
+   Distributed under the MIT License [ https://opensource.org/licenses/MIT ]
+=============================================================================*/
+#include <elements/support/detail/soft_raster.hpp>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#  define ELEMENTS_SOFT_SSE2 1
+#  include <emmintrin.h>
+#elif (defined(__ARM_NEON) && defined(__aarch64__)) || defined(_M_ARM64)
+#  define ELEMENTS_SOFT_NEON 1
+#  include <arm_neon.h>
+#endif
+#include <cstdint>
+
+namespace cycfi::elements::detail
+{
+   namespace
+   {
+      inline float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+   }
+
+   ////////////////////////////////////////////////////////////////////////////
+   // 区間合成
+   ////////////////////////////////////////////////////////////////////////////
+   namespace
+   {
+      // 4 チャンネルを x*k/255 (四捨五入) する。2 チャンネルずつまとめて掛ける
+      inline std::uint32_t mul_px(std::uint32_t d, std::uint32_t k)
+      {
+         std::uint32_t rb = (d & 0x00ff00ffu) * k + 0x00800080u;
+         rb = ((rb + ((rb >> 8) & 0x00ff00ffu)) >> 8) & 0x00ff00ffu;
+         std::uint32_t ag = ((d >> 8) & 0x00ff00ffu) * k + 0x00800080u;
+         ag = (ag + ((ag >> 8) & 0x00ff00ffu)) & 0xff00ff00u;
+         return rb | ag;
+      }
+
+#if ELEMENTS_SOFT_SSE2
+      inline __m128i mul255_epi16(__m128i x, __m128i k)
+      {
+         __m128i t = _mm_add_epi16(_mm_mullo_epi16(x, k), _mm_set1_epi16(128));
+         return _mm_srli_epi16(_mm_add_epi16(t, _mm_srli_epi16(t, 8)), 8);
+      }
+#endif
+#if ELEMENTS_SOFT_NEON
+      inline uint8x8_t mul255_u8(uint8x8_t x, uint8x8_t k)
+      {
+         uint16x8_t t = vmull_u8(x, k);
+         return vrshrn_n_u16(vaddq_u16(t, vrshrq_n_u16(t, 8)), 8);
+      }
+#endif
+   }
+
+   void blend_solid_span(std::uint32_t* dst, int n, std::uint32_t src)
+   {
+      const std::uint32_t sa = src >> 24;
+      if (sa == 255)
+      {
+#if ELEMENTS_SOFT_SSE2
+         const __m128i v = _mm_set1_epi32(int(src));
+         int j = 0;
+         for (; j + 8 <= n; j += 8)
+         {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + j), v);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + j + 4), v);
+         }
+         for (; j < n; ++j) dst[j] = src;
+#else
+         std::fill_n(dst, n, src);
+#endif
+         return;
+      }
+      if (src == 0 || n <= 0) return;
+      const std::uint32_t inv = 255 - sa;
+      int i = 0;
+#if ELEMENTS_SOFT_SSE2
+      const __m128i z = _mm_setzero_si128();
+      const __m128i k = _mm_set1_epi16(short(inv));
+      const __m128i s = _mm_set1_epi32(int(src));
+      for (; i + 8 <= n; i += 8)
+      {
+         // 8 画素ずつ (2 本を並べて依存を切る)
+         __m128i d0 = _mm_loadu_si128(reinterpret_cast<__m128i const*>(dst + i));
+         __m128i d1 = _mm_loadu_si128(reinterpret_cast<__m128i const*>(dst + i + 4));
+         __m128i lo0 = mul255_epi16(_mm_unpacklo_epi8(d0, z), k);
+         __m128i hi0 = mul255_epi16(_mm_unpackhi_epi8(d0, z), k);
+         __m128i lo1 = mul255_epi16(_mm_unpacklo_epi8(d1, z), k);
+         __m128i hi1 = mul255_epi16(_mm_unpackhi_epi8(d1, z), k);
+         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_add_epi8(_mm_packus_epi16(lo0, hi0), s));
+         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i + 4), _mm_add_epi8(_mm_packus_epi16(lo1, hi1), s));
+      }
+      for (; i + 4 <= n; i += 4)
+      {
+         __m128i d = _mm_loadu_si128(reinterpret_cast<__m128i const*>(dst + i));
+         __m128i lo = mul255_epi16(_mm_unpacklo_epi8(d, z), k);
+         __m128i hi = mul255_epi16(_mm_unpackhi_epi8(d, z), k);
+         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_add_epi8(_mm_packus_epi16(lo, hi), s));
+      }
+#elif ELEMENTS_SOFT_NEON
+      const uint8x8_t k = vdup_n_u8(std::uint8_t(inv));
+      const uint8x16_t s = vreinterpretq_u8_u32(vdupq_n_u32(src));
+      for (; i + 4 <= n; i += 4)
+      {
+         uint8x16_t d = vreinterpretq_u8_u32(vld1q_u32(dst + i));
+         uint8x16_t r = vcombine_u8(mul255_u8(vget_low_u8(d), k), mul255_u8(vget_high_u8(d), k));
+         vst1q_u32(dst + i, vreinterpretq_u32_u8(vaddq_u8(r, s)));
+      }
+#endif
+      for (; i < n; ++i)
+         dst[i] = src + mul_px(dst[i], inv);
+   }
+
+   void blend_premul_span(std::uint32_t* dst, std::uint32_t const* src, int n, std::uint32_t ga)
+   {
+      int i = 0;
+#if ELEMENTS_SOFT_SSE2
+      const __m128i z = _mm_setzero_si128();
+      const __m128i ff = _mm_set1_epi16(255);
+      const __m128i g = _mm_set1_epi16(short(ga));
+      for (; i + 4 <= n; i += 4)
+      {
+         __m128i s = _mm_loadu_si128(reinterpret_cast<__m128i const*>(src + i));
+         if (_mm_movemask_epi8(_mm_cmpeq_epi32(s, z)) == 0xffff)
+            continue;   // 4 画素とも透明 (文字の隙間に多い)
+         __m128i slo = _mm_unpacklo_epi8(s, z), shi = _mm_unpackhi_epi8(s, z);
+         if (ga != 255) { slo = mul255_epi16(slo, g); shi = mul255_epi16(shi, g); }
+         // 各画素の α を 4 チャンネルへ広げて 255 - α
+         __m128i klo = _mm_sub_epi16(ff, _mm_shufflehi_epi16(_mm_shufflelo_epi16(slo, 0xff), 0xff));
+         __m128i khi = _mm_sub_epi16(ff, _mm_shufflehi_epi16(_mm_shufflelo_epi16(shi, 0xff), 0xff));
+         __m128i d = _mm_loadu_si128(reinterpret_cast<__m128i const*>(dst + i));
+         __m128i lo = _mm_add_epi16(slo, mul255_epi16(_mm_unpacklo_epi8(d, z), klo));
+         __m128i hi = _mm_add_epi16(shi, mul255_epi16(_mm_unpackhi_epi8(d, z), khi));
+         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(lo, hi));
+      }
+#elif ELEMENTS_SOFT_NEON
+      const uint8x8_t g = vdup_n_u8(std::uint8_t(ga));
+      const uint8x8_t amask_idx = vcreate_u8(0x0707070703030303ull);
+      for (; i + 4 <= n; i += 4)
+      {
+         uint32x4_t s32 = vld1q_u32(src + i);
+         if (vmaxvq_u32(s32) == 0)
+            continue;
+         uint8x16_t s = vreinterpretq_u8_u32(s32);
+         uint8x8_t slo = vget_low_u8(s), shi = vget_high_u8(s);
+         if (ga != 255) { slo = mul255_u8(slo, g); shi = mul255_u8(shi, g); }
+         uint8x8_t klo = vmvn_u8(vtbl1_u8(slo, amask_idx));
+         uint8x8_t khi = vmvn_u8(vtbl1_u8(shi, amask_idx));
+         uint8x16_t d = vreinterpretq_u8_u32(vld1q_u32(dst + i));
+         uint8x8_t lo = vadd_u8(slo, mul255_u8(vget_low_u8(d), klo));
+         uint8x8_t hi = vadd_u8(shi, mul255_u8(vget_high_u8(d), khi));
+         vst1q_u32(dst + i, vreinterpretq_u32_u8(vcombine_u8(lo, hi)));
+      }
+#endif
+      for (; i < n; ++i)
+      {
+         std::uint32_t s = src[i];
+         if (!s) continue;
+         if (ga != 255) s = mul_px(s, ga);
+         dst[i] = s + mul_px(dst[i], 255 - (s >> 24));
+      }
+   }
+
+   namespace
+   {
+      // 単色 (前乗算の pa/pr/pg/pb) を被覆率 cov (0..256) で n 画素に重ねる
+      inline void blend_cov(std::uint32_t* dst, int n, std::uint32_t cov, std::uint32_t pa,
+                            std::uint32_t pr, std::uint32_t pg, std::uint32_t pb)
+      {
+         if (n <= 0 || !cov) return;
+         if (cov >= 256)
+         {
+            blend_solid_span(dst, n, (pa << 24) | (pr << 16) | (pg << 8) | pb);
+            return;
+         }
+         const std::uint32_t sa = (pa * cov) >> 8;
+         if (sa)
+            blend_solid_span(dst, n, (sa << 24) | (((pr * cov) >> 8) << 16) | (((pg * cov) >> 8) << 8) | ((pb * cov) >> 8));
+      }
+   }
+
+   ////////////////////////////////////////////////////////////////////////////
+   // 軸に沿った矩形 (UI で一番多い図形)。辺の被覆率を式で出して直接塗る
+   ////////////////////////////////////////////////////////////////////////////
+   bool soft_raster::fill_axis_rect(soft_target const& t, std::uint8_t r, std::uint8_t g,
+                                    std::uint8_t b, std::uint8_t a)
+   {
+      if (_subs.size() != 1) return false;
+      auto p = _subs[0].p;
+      if (p.size() == 5 && p[4].x == p[0].x && p[4].y == p[0].y) p.pop_back();
+      if (p.size() != 4) return false;
+      for (int i = 0; i < 4; ++i)
+      {
+         pt const& u = p[i];
+         pt const& v = p[(i + 1) & 3];
+         if (u.x != v.x && u.y != v.y) return false;   // 斜めの辺がある
+      }
+      const float x0 = std::min({p[0].x, p[1].x, p[2].x, p[3].x});
+      const float x1 = std::max({p[0].x, p[1].x, p[2].x, p[3].x});
+      const float y0 = std::min({p[0].y, p[1].y, p[2].y, p[3].y});
+      const float y1 = std::max({p[0].y, p[1].y, p[2].y, p[3].y});
+      // 4 点がどれも矩形の角にあること
+      for (auto const& q : p)
+         if ((q.x != x0 && q.x != x1) || (q.y != y0 && q.y != y1)) return false;
+      if (x1 <= x0 || y1 <= y0 || a == 0) return true;
+
+      const int cx0 = std::max(t.clip.x0, 0), cx1 = std::min(t.clip.x1, t.width);
+      const int cy0 = std::max(t.clip.y0, 0), cy1 = std::min(t.clip.y1, t.height);
+      const int py0 = std::max(int(std::floor(y0)), cy0), py1 = std::min(int(std::ceil(y1)), cy1);
+      const int qx0 = int(std::floor(x0)), qx1 = int(std::floor(x1));   // 左右の端の列
+      if (py0 >= py1 || std::max(qx0, cx0) >= std::min(int(std::ceil(x1)), cx1)) return true;
+
+      const std::uint32_t pa = a, pr = (r * a + 127) / 255, pg = (g * a + 127) / 255, pb = (b * a + 127) / 255;
+      auto to256 = [](float c) { return c >= 1.0f ? 256u : c <= 0.0f ? 0u : std::uint32_t(c * 256.0f + 0.5f); };
+      // 列の被覆率: 左端の列 / 中 (1) / 右端の列
+      const float cl = (qx0 == qx1) ? (x1 - x0) : (float(qx0 + 1) - x0);
+      const float cr = (qx0 == qx1) ? 0.0f : (x1 - float(qx1));
+      for (int y = py0; y < py1; ++y)
+      {
+         const float cy = std::min(float(y + 1), y1) - std::max(float(y), y0);
+         std::uint32_t* row = t.pixels + std::size_t(y) * t.stride;
+         if (qx0 >= cx0 && qx0 < cx1)
+            blend_cov(row + qx0, 1, to256(cl * cy), pa, pr, pg, pb);
+         const int s0 = std::max(qx0 + 1, cx0), s1 = std::min(qx1, cx1);
+         if (s0 < s1)
+            blend_cov(row + s0, s1 - s0, to256(cy), pa, pr, pg, pb);
+         if (qx1 != qx0 && qx1 >= cx0 && qx1 < cx1 && cr > 0.0f)
+            blend_cov(row + qx1, 1, to256(cr * cy), pa, pr, pg, pb);
+      }
+      return true;
+   }
+
+   ////////////////////////////////////////////////////////////////////////////
+   // path → 折れ線 (device 座標)
+   ////////////////////////////////////////////////////////////////////////////
+   void soft_raster::flatten(tvg::PathCommand const* cmds, std::size_t ncmds,
+                             tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m)
+   {
+      _subs.clear();
+      auto xf = [&m](tvg::Point const& p) -> pt {
+         return { m.e11 * p.x + m.e12 * p.y + m.e13, m.e21 * p.x + m.e22 * p.y + m.e23 };
+      };
+      std::size_t pi = 0;
+      pt cur{0, 0};
+      for (std::size_t i = 0; i < ncmds; ++i)
+      {
+         switch (cmds[i])
+         {
+            case tvg::PathCommand::MoveTo:
+               if (pi >= npts) return;
+               cur = xf(pts[pi++]);
+               _subs.push_back({});
+               _subs.back().p.push_back(cur);
+               break;
+            case tvg::PathCommand::LineTo:
+               if (pi >= npts) return;
+               if (_subs.empty()) { _subs.push_back({}); _subs.back().p.push_back(cur); }
+               cur = xf(pts[pi++]);
+               _subs.back().p.push_back(cur);
+               break;
+            case tvg::PathCommand::CubicTo:
+            {
+               if (pi + 3 > npts) return;
+               if (_subs.empty()) { _subs.push_back({}); _subs.back().p.push_back(cur); }
+               pt p0 = cur, p1 = xf(pts[pi]), p2 = xf(pts[pi + 1]), p3 = xf(pts[pi + 2]);
+               pi += 3;
+               // 分割数は制御点の折れ線の長さから (おおよそ 2px ごと)
+               float len = std::hypot(p1.x - p0.x, p1.y - p0.y) + std::hypot(p2.x - p1.x, p2.y - p1.y)
+                         + std::hypot(p3.x - p2.x, p3.y - p2.y);
+               int n = std::clamp(int(std::ceil(len / 2.0f)), 2, 64);
+               for (int k = 1; k <= n; ++k)
+               {
+                  float t = float(k) / n, u = 1 - t;
+                  float a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+                  _subs.back().p.push_back({ a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+                                             a * p0.y + b * p1.y + c * p2.y + d * p3.y });
+               }
+               cur = p3;
+               break;
+            }
+            case tvg::PathCommand::Close:
+               if (!_subs.empty())
+               {
+                  _subs.back().closed = true;
+                  cur = _subs.back().p.front();
+               }
+               break;
+         }
+      }
+   }
+
+   ////////////////////////////////////////////////////////////////////////////
+   // 多角形を辺として登録 (force_ccw: 向きを揃える = 重なりを和集合にする)
+   ////////////////////////////////////////////////////////////////////////////
+   void soft_raster::add_polygon(std::vector<pt> const& poly, bool force_ccw)
+   {
+      std::size_t n = poly.size();
+      if (n < 3) return;
+      bool reverse = false;
+      if (force_ccw)
+      {
+         float area = 0;
+         for (std::size_t i = 0; i < n; ++i)
+         {
+            auto const& a = poly[i];
+            auto const& b = poly[(i + 1) % n];
+            area += a.x * b.y - b.x * a.y;
+         }
+         reverse = area < 0;
+      }
+      for (std::size_t i = 0; i < n; ++i)
+      {
+         pt a = poly[i], b = poly[(i + 1) % n];
+         if (reverse) std::swap(a, b);
+         _edges.push_back(a);
+         _edges.push_back(b);
+         _bx0 = std::min({_bx0, a.x, b.x}); _bx1 = std::max({_bx1, a.x, b.x});
+         _by0 = std::min({_by0, a.y, b.y}); _by1 = std::max({_by1, a.y, b.y});
+      }
+   }
+
+   ////////////////////////////////////////////////////////////////////////////
+   // 1 本の辺の符号付き面積を積算 (行ごとに横へ足し込むと被覆率になる方式)
+   ////////////////////////////////////////////////////////////////////////////
+   void soft_raster::accumulate_line(pt p0, pt p1)
+   {
+      const int W = _rw + 2;
+      // 領域の左右は x を詰める (左へはみ出した分は積算で内側に効く)
+      p0.x = clampf(p0.x - _rx, 0.0f, float(_rw));
+      p1.x = clampf(p1.x - _rx, 0.0f, float(_rw));
+      p0.y -= _ry; p1.y -= _ry;
+      if (p0.y == p1.y) return;
+      float dir = 1.0f;
+      if (p0.y > p1.y) { std::swap(p0, p1); dir = -1.0f; }
+      const float dxdy = (p1.x - p0.x) / (p1.y - p0.y);
+      float x = p0.x;
+      float y0 = p0.y;
+      if (y0 < 0) { x -= y0 * dxdy; y0 = 0; }
+      const float y1 = std::min(p1.y, float(_rh));
+      if (y0 >= y1) return;
+      for (int y = int(y0); y < int(std::ceil(y1)); ++y)
+      {
+         float* row = _acc.data() + std::size_t(y) * W;
+         int& rmin = _rmin[y];
+         int& rmax = _rmax[y];
+         const float dy = std::min(float(y + 1), y1) - std::max(float(y), y0);
+         const float xnext = x + dxdy * dy;
+         const float d = dy * dir;
+         const float x0 = std::min(x, xnext), x1 = std::max(x, xnext);
+         const float x0floor = std::floor(x0);
+         const int x0i = int(x0floor);
+         const float x1ceil = std::ceil(x1);
+         const int x1i = int(x1ceil);
+         if (x0i < rmin) rmin = x0i;
+         const int xlast = std::max(x1i, x0i + 1);
+         if (xlast > rmax) rmax = xlast;
+         {
+            // 積算を書いた列 [x0i, xlast] を印す (合成で 0 の列を読み飛ばすため)
+            std::uint64_t* mrow = _mask.data() + std::size_t(y) * _mw;
+            for (int xi = x0i; xi <= xlast; ++xi)
+               mrow[xi >> 6] |= std::uint64_t(1) << (xi & 63);
+         }
+         if (x1i <= x0i + 1)
+         {
+            const float xmf = 0.5f * (x + xnext) - x0floor;
+            row[x0i] += d - d * xmf;
+            row[x0i + 1] += d * xmf;
+         }
+         else
+         {
+            const float s = 1.0f / (x1 - x0);
+            const float x0f = x0 - x0floor;
+            const float a0 = 0.5f * s * (1.0f - x0f) * (1.0f - x0f);
+            const float x1f = x1 - x1ceil + 1.0f;
+            const float am = 0.5f * s * x1f * x1f;
+            row[x0i] += d * a0;
+            if (x1i == x0i + 2)
+               row[x0i + 1] += d * (1.0f - a0 - am);
+            else
+            {
+               const float a1 = s * (1.5f - x0f);
+               row[x0i + 1] += d * (a1 - a0);
+               for (int xi = x0i + 2; xi < x1i - 1; ++xi)
+                  row[xi] += d * s;
+               const float a2 = a1 + float(x1i - x0i - 3) * s;
+               row[x1i - 1] += d * (1.0f - a2 - am);
+            }
+            row[x1i] += d * am;
+         }
+         x = xnext;
+      }
+   }
+
+   ////////////////////////////////////////////////////////////////////////////
+   // 登録した辺を塗って合成
+   ////////////////////////////////////////////////////////////////////////////
+   void soft_raster::render(soft_target const& t, std::uint8_t r, std::uint8_t g,
+                            std::uint8_t b, std::uint8_t a)
+   {
+      if (_edges.empty() || (a == 0 && !_grad)) return;
+      soft_rect rc = t.clip;
+      rc.x0 = std::max(rc.x0, int(std::floor(_bx0)));
+      rc.y0 = std::max(rc.y0, int(std::floor(_by0)));
+      rc.x1 = std::min(rc.x1, int(std::ceil(_bx1)) + 1);
+      rc.y1 = std::min(rc.y1, int(std::ceil(_by1)) + 1);
+      rc.x0 = std::max(rc.x0, 0); rc.y0 = std::max(rc.y0, 0);
+      rc.x1 = std::min(rc.x1, t.width); rc.y1 = std::min(rc.y1, t.height);
+      if (rc.empty()) return;
+
+      // 縦 band 行ずつ処理する。積算バッファを band 分 (幅 x band 行) に抑えると、
+      // 合成のたびに触る積算の行がキャッシュに残る (図形全体の高さで取ると、各行の
+      // 積算は 1 行ぶん離れた別のキャッシュ行になり、フレームの間に追い出されて
+      // 行ごとにミスする。大きな面で ThorVG より遅かった主因)
+      constexpr int band = 32;
+      _rx = rc.x0; _rw = rc.x1 - rc.x0;
+      const int W = _rw + 2;
+      // 積算バッファは「使ったら 0 に戻す」約束で使い回す (毎回の全面クリアをしない)
+      if (_acc.size() < std::size_t(W) * band)
+         _acc.assign(std::size_t(W) * band, 0.0f);
+      _mw = (W + 63) >> 6;
+      if (_mask.size() < std::size_t(_mw) * band)
+         _mask.assign(std::size_t(_mw) * band, 0);   // これも使ったら 0 に戻す約束で使い回す
+
+      // 前乗算の色 (被覆率 1 のとき)
+      const std::uint32_t pa = a, pr = (r * a + 127) / 255, pg = (g * a + 127) / 255, pb = (b * a + 127) / 255;
+      const std::uint32_t solid = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+      soft_gradient const* grad = _grad;
+      int grad_y = 0;   // いま合成している行 (device)
+      auto blend = [&](std::uint32_t* dst, int n, std::uint32_t cov /*0..256*/) {
+         if (grad)
+         {
+            const int x0 = int(dst - (t.pixels + std::size_t(grad_y) * t.stride));
+            const float base = grad->gy * (float(grad_y) + 0.5f) + grad->g0;
+            auto lut_at = [&](float tv) {
+               const int i = tv <= 0.0f ? 0 : tv >= 1.0f ? 255 : int(tv * 255.0f + 0.5f);
+               return grad->lut[i];
+            };
+            auto scale = [cov](std::uint32_t c) {
+               if (cov >= 256) return c;
+               return (((c >> 24) * cov >> 8) << 24) | ((((c >> 16) & 0xff) * cov >> 8) << 16)
+                    | ((((c >> 8) & 0xff) * cov >> 8) << 8) | ((c & 0xff) * cov >> 8);
+            };
+            if (grad->gx == 0.0f)
+            {
+               blend_solid_span(dst, n, scale(lut_at(base)));   // 縦のグラデーション: 行で 1 色
+               return;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+               const std::uint32_t c = scale(lut_at(grad->gx * (float(x0 + i) + 0.5f) + base));
+               blend_solid_span(dst + i, 1, c);
+            }
+            return;
+         }
+         if (cov >= 256) { blend_solid_span(dst, n, solid); return; }
+         const std::uint32_t sa = (pa * cov) >> 8, sr = (pr * cov) >> 8, sg = (pg * cov) >> 8, sb = (pb * cov) >> 8;
+         if (sa) blend_solid_span(dst, n, (sa << 24) | (sr << 16) | (sg << 8) | sb);
+      };
+      auto to_cov = [](float sum) -> std::uint32_t {
+         float c = std::fabs(sum);
+         return c >= 1.0f ? 256u : std::uint32_t(c * 256.0f + 0.5f);
+      };
+
+      for (int by = rc.y0; by < rc.y1; by += band)
+      {
+         _ry = by;
+         _rh = std::min(band, rc.y1 - by);
+         _rmin.assign(_rh, INT32_MAX);
+         _rmax.assign(_rh, -1);
+         {
+            const float yb0 = float(_ry), yb1 = float(_ry + _rh);
+            for (std::size_t i = 0; i + 1 < _edges.size(); i += 2)
+            {
+               pt const& e0 = _edges[i];
+               pt const& e1 = _edges[i + 1];
+               if (std::max(e0.y, e1.y) <= yb0 || std::min(e0.y, e1.y) >= yb1)
+                  continue;   // この band に掛からない辺
+               accumulate_line(e0, e1);
+            }
+         }
+         for (int y = 0; y < _rh; ++y)
+         {
+            if (_rmax[y] < 0) continue;
+            float* row = _acc.data() + std::size_t(y) * W;
+            std::uint32_t* dst = t.pixels + std::size_t(_ry + y) * t.stride + _rx;
+            grad_y = _ry + y;
+            std::uint64_t* mrow = _mask.data() + std::size_t(y) * _mw;
+            // 印のある列だけ順に足していき、次の印までは被覆率が同じなのでまとめて塗る
+            float sum = 0;
+            int prev = 0;
+            std::uint32_t cov = 0;
+            const int w0 = std::max(_rmin[y], 0) >> 6, w1 = std::min(_rmax[y], W - 1) >> 6;
+            for (int wi = w0; wi <= w1; ++wi)
+            {
+               std::uint64_t bits = mrow[wi];
+               mrow[wi] = 0;
+               while (bits)
+               {
+                  const int x = (wi << 6) + std::countr_zero(bits);
+                  bits &= bits - 1;
+                  sum += row[x];
+                  row[x] = 0.0f;
+                  const std::uint32_t ncov = to_cov(sum);
+                  if (ncov == cov)
+                     continue;   // 被覆率が変わらない列はつなげて 1 区間で塗る (水平に近い辺の行)
+                  const int xe = std::min(x, _rw);
+                  if (cov && prev < xe)
+                     blend(dst + prev, xe - prev, cov);
+                  cov = ncov;
+                  prev = xe;
+               }
+            }
+            // 最後の印の右側 (閉じた図形なら sum は 0)
+            if (cov && prev < _rw)
+               blend(dst + prev, _rw - prev, cov);
+         }
+      }
+   }
+
+   void soft_raster::fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
+                          tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m,
+                          std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a)
+   {
+      flatten(cmds, ncmds, pts, npts, m);
+      if (!_grad && fill_axis_rect(t, r, g, b, a))
+         return;
+      _edges.clear();
+      _bx0 = _by0 = 1e30f; _bx1 = _by1 = -1e30f;
+      for (auto const& s : _subs)
+         add_polygon(s.p, false);   // 塗りは閉じていなくても閉じて扱う
+      render(t, r, g, b, a);
+   }
+
+   void soft_raster::fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
+                          tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m,
+                          soft_gradient const& grad)
+   {
+      _grad = &grad;
+      fill(t, cmds, ncmds, pts, npts, m, 0, 0, 0, 255);
+      _grad = nullptr;
+   }
+
+   void soft_raster::stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
+                            tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+                            std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a)
+   {
+      flatten(cmds, ncmds, pts, npts, m);
+      _edges.clear();
+      _bx0 = _by0 = 1e30f; _bx1 = _by1 = -1e30f;
+      // 線の太さは変換の拡大率で (回転・拡大のみを想定)
+      const float scale = std::sqrt(std::fabs(m.e11 * m.e22 - m.e12 * m.e21));
+      const float hw = 0.5f * width * scale;
+      if (hw <= 0) return;
+      std::vector<pt> quad(4), tri(3);
+      for (auto& s : _subs)
+      {
+         // 同じ点の連続を落とす
+         std::vector<pt> p;
+         for (auto const& q : s.p)
+            if (p.empty() || std::fabs(q.x - p.back().x) > 1e-4f || std::fabs(q.y - p.back().y) > 1e-4f)
+               p.push_back(q);
+         if (s.closed && p.size() > 2 && std::fabs(p.front().x - p.back().x) < 1e-4f
+             && std::fabs(p.front().y - p.back().y) < 1e-4f)
+            p.pop_back();
+         const std::size_t n = p.size();
+         if (n < 2) continue;
+         const std::size_t nseg = s.closed ? n : n - 1;
+         std::vector<pt> nrm(nseg);
+         for (std::size_t i = 0; i < nseg; ++i)
+         {
+            pt const& a0 = p[i];
+            pt const& a1 = p[(i + 1) % n];
+            float dx = a1.x - a0.x, dy = a1.y - a0.y, l = std::hypot(dx, dy);
+            nrm[i] = { -dy / l * hw, dx / l * hw };
+         }
+         for (std::size_t i = 0; i < nseg; ++i)
+         {
+            pt a0 = p[i], a1 = p[(i + 1) % n];
+            if (!s.closed)
+            {
+               // 四角の線端: 端の線分を半分の太さだけ延ばす
+               float dx = a1.x - a0.x, dy = a1.y - a0.y, l = std::hypot(dx, dy);
+               float ex = dx / l * hw, ey = dy / l * hw;
+               if (i == 0) { a0.x -= ex; a0.y -= ey; }
+               if (i == nseg - 1) { a1.x += ex; a1.y += ey; }
+            }
+            pt const& nv = nrm[i];
+            quad[0] = { a0.x + nv.x, a0.y + nv.y };
+            quad[1] = { a1.x + nv.x, a1.y + nv.y };
+            quad[2] = { a1.x - nv.x, a1.y - nv.y };
+            quad[3] = { a0.x - nv.x, a0.y - nv.y };
+            add_polygon(quad, true);
+         }
+         // 面取りの角: 頂点で前後の線分の外側をつなぐ三角形
+         const std::size_t first = s.closed ? 0 : 1;
+         const std::size_t last = s.closed ? n : n - 1;
+         for (std::size_t i = first; i < last; ++i)
+         {
+            pt const& v = p[i];
+            pt const& n0 = nrm[(i + nseg - 1) % nseg];
+            pt const& n1 = nrm[i % nseg];
+            for (float sgn : {1.0f, -1.0f})
+            {
+               tri[0] = v;
+               tri[1] = { v.x + sgn * n0.x, v.y + sgn * n0.y };
+               tri[2] = { v.x + sgn * n1.x, v.y + sgn * n1.y };
+               add_polygon(tri, true);
+            }
+         }
+      }
+      render(t, r, g, b, a);
+   }
+}

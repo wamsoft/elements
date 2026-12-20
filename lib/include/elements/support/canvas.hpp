@@ -26,6 +26,8 @@
 
 namespace cycfi { namespace elements
 {
+   namespace detail { struct soft_target; struct soft_rect; }
+
    class canvas
    {
    public:
@@ -57,6 +59,16 @@ namespace cycfi { namespace elements
 
       // Access for text backends
       void              flush_shapes();
+
+      // 図形と文字を ThorVG を通さず CPU で直接塗るモード (試作)。
+      // 環境変数 ELEMENTS_RASTER=soft のときだけ有効。単色の塗り・線が対象で、
+      // グラデーションと画像は従来どおり ThorVG。
+      static bool       soft_mode();
+
+      // 直接塗る描画先 (画素・大きさ・書いてよい矩形) を得る。soft モードでなければ false。
+      // 保留中の ThorVG の描画と重なりうるときはそれを先に済ませるので、描画順は呼んだ順の
+      // まま。bounds (これから塗る device 矩形) を渡すと、重ならないときは済ませずに続ける。
+      bool              begin_direct(detail::soft_target& out, detail::soft_rect const* bounds = nullptr);
 
       // Add a paint to the current batch and mark it pending, so it is drawn
       // by the next flush together with the shapes around it (draw order =
@@ -371,6 +383,17 @@ namespace cycfi { namespace elements
 
       // Track whether shapes have been added since last flush
       bool                          _has_pending = false;
+
+      // 保留中の ThorVG の描画が塗りうる device 範囲 (soft モードで flush を省くため)
+      bool                          _pending_unbounded = false;
+      float                         _pend_x0 = 0, _pend_y0 = 0, _pend_x1 = 0, _pend_y1 = 0;
+      bool                          _pend_any = false;
+      void                          note_pending(float x0, float y0, float x1, float y1);
+
+      // viewport (部分再描画の範囲)。_vp_w < 0 は全面
+      int                           _vp_x = 0, _vp_y = 0, _vp_w = -1, _vp_h = -1;
+      bool                          soft_draw(bool stroke);
+      bool                          draw_picture_direct(tvg::Picture* base, float scale, elements::rect src, elements::rect dest);
       static std::uint64_t          _flush_gen;
 
       // Text backend (static, shared across all canvas instances)

@@ -61,6 +61,7 @@ set(ELEMENTS_SOURCES
    src/support/a11y.cpp
    src/support/a11y_tree.cpp
    src/support/canvas.cpp
+   src/support/soft_raster.cpp
    src/support/text_backend_tvg.cpp
    src/support/draw_utils.cpp
    src/support/font.cpp

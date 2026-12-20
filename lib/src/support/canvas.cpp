@@ -4,6 +4,8 @@
    Distributed under the MIT License [ https://opensource.org/licenses/MIT ]
 =============================================================================*/
 #include <elements/support/canvas.hpp>
+#include <elements/support/detail/soft_raster.hpp>
+#include <cstdlib>
 #include <algorithm>
 #include <cstdint>
 #include <vector>
@@ -153,6 +155,285 @@ namespace cycfi { namespace elements
       // host calls this — right after constructing the canvas for the frame.
       if (_tvg_canvas)
          _tvg_canvas->viewport(x, y, w, h);
+      _vp_x = x; _vp_y = y; _vp_w = w; _vp_h = h;
+   }
+
+   ///////////////////////////////////////////////////////////////////////////
+   // Soft raster (試作): 図形・文字を CPU で直接塗る
+   ///////////////////////////////////////////////////////////////////////////
+   bool canvas::soft_mode()
+   {
+      static const bool on = [] {
+         const char* v = std::getenv("ELEMENTS_RASTER");
+         return v && std::strcmp(v, "soft") == 0;
+      }();
+      return on;
+   }
+
+   void canvas::note_pending(float x0, float y0, float x1, float y1)
+   {
+      if (!_pend_any)
+      {
+         _pend_x0 = x0; _pend_y0 = y0; _pend_x1 = x1; _pend_y1 = y1;
+         _pend_any = true;
+      }
+      else
+      {
+         _pend_x0 = std::min(_pend_x0, x0); _pend_y0 = std::min(_pend_y0, y0);
+         _pend_x1 = std::max(_pend_x1, x1); _pend_y1 = std::max(_pend_y1, y1);
+      }
+   }
+
+   bool canvas::begin_direct(detail::soft_target& out, detail::soft_rect const* bounds)
+   {
+      if (!soft_mode() || !_buffer)
+         return false;
+      if (_has_pending)
+      {
+         // 先に積んだ ThorVG の描画 (画像など) と重なるなら済ませて順序を保つ。
+         // 重ならなければ前後を入れ替えても結果は同じなので、まとめて後で済ませる
+         // (ThorVG の 1 サイクルは画像 1 枚でも数十 us かかる)
+         const bool overlap = !bounds || _pending_unbounded ||
+            (float(bounds->x0) < _pend_x1 + 1 && float(bounds->x1) > _pend_x0 - 1 &&
+             float(bounds->y0) < _pend_y1 + 1 && float(bounds->y1) > _pend_y0 - 1);
+         if (overlap)
+            flush_shapes();
+      }
+      out.pixels = _buffer;
+      out.width = int(_width);
+      out.height = int(_height);
+      out.stride = int(_width);
+      detail::soft_rect rc{0, 0, int(_width), int(_height)};
+      if (_vp_w >= 0)
+         rc = {std::max(_vp_x, 0), std::max(_vp_y, 0),
+               std::min(_vp_x + _vp_w, int(_width)), std::min(_vp_y + _vp_h, int(_height))};
+      if (_state.clip)
+      {
+         // canvas のクリップは device 座標の軸に沿った矩形 (clip() 参照)
+         if (_state.clip->pts.empty())
+            rc = {0, 0, 0, 0};
+         else
+         {
+            float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+            for (auto const& p : _state.clip->pts)
+            {
+               x0 = std::min(x0, p.x); y0 = std::min(y0, p.y);
+               x1 = std::max(x1, p.x); y1 = std::max(y1, p.y);
+            }
+            rc.x0 = std::max(rc.x0, int(std::floor(x0 + 0.5f)));
+            rc.y0 = std::max(rc.y0, int(std::floor(y0 + 0.5f)));
+            rc.x1 = std::min(rc.x1, int(std::floor(x1 + 0.5f)));
+            rc.y1 = std::min(rc.y1, int(std::floor(y1 + 0.5f)));
+         }
+      }
+      out.clip = rc;
+      return true;
+   }
+
+   ///////////////////////////////////////////////////////////////////////////
+   // soft モードの画像: ThorVG で「その倍率の絵」を一度だけ作って取っておき、
+   // 以後は画素を直接重ねる (画像のたびに ThorVG の描画サイクルを回さない)
+   ///////////////////////////////////////////////////////////////////////////
+   namespace
+   {
+      struct picture_raster
+      {
+         tvg::Picture* pic = nullptr;   // ref() して持つ (アドレスが再利用されないように)
+         float sx = 0, sy = 0, fx = 0, fy = 0;
+         int w = 0, h = 0;
+         std::vector<std::uint32_t> pixels;
+      };
+
+      struct picture_raster_cache
+      {
+         std::vector<picture_raster> entries;
+         std::size_t total_px = 0;
+         static constexpr std::size_t max_px = 8u << 20;      // 32MB
+         static constexpr std::size_t max_entries = 512;
+
+         // 終了時の静的破棄では何もしない (ThorVG の終了処理より後に走りうるため、絵の解放は OS に任せる)
+         void clear()
+         {
+            for (auto& e : entries)
+               if (e.pic) e.pic->unref();
+            entries.clear();
+            total_px = 0;
+         }
+
+         picture_raster const* get(tvg::Picture* base, float sx, float sy, float fx, float fy, int w, int h)
+         {
+            for (auto& e : entries)
+               if (e.pic == base && e.sx == sx && e.sy == sy && e.fx == fx && e.fy == fy && e.w == w && e.h == h)
+                  return &e;
+            if (total_px + std::size_t(w) * h > max_px || entries.size() >= max_entries)
+               clear();   // 単純に全部捨てる (アニメで倍率が毎フレーム変わる絵などで溢れる)
+            picture_raster e;
+            e.sx = sx; e.sy = sy; e.fx = fx; e.fy = fy; e.w = w; e.h = h;
+            e.pixels.assign(std::size_t(w) * h, 0u);
+            auto* cv = tvg::SwCanvas::gen(tvg::EngineOption::None);
+            if (!cv)
+               return nullptr;
+            cv->target(e.pixels.data(), std::uint32_t(w), std::uint32_t(w), std::uint32_t(h),
+                       tvg::ColorSpace::ARGB8888);
+            if (auto* dup = static_cast<tvg::Picture*>(base->duplicate()))
+            {
+               dup->transform({sx, 0, fx, 0, sy, fy, 0, 0, 1});
+               cv->add(dup);
+               cv->update();
+               cv->draw(false);
+               cv->sync();
+            }
+            delete cv;
+            base->ref();
+            e.pic = base;
+            total_px += std::size_t(w) * h;
+            entries.push_back(std::move(e));
+            return &entries.back();
+         }
+      };
+
+      picture_raster_cache& picture_cache()
+      {
+         static picture_raster_cache c;
+         return c;
+      }
+   }
+
+   bool canvas::draw_picture_direct(tvg::Picture* base, float scale, elements::rect src, elements::rect dest)
+   {
+      auto const& m = _state.matrix;
+      if (m.e12 != 0 || m.e21 != 0 || m.e11 <= 0 || m.e22 <= 0)
+         return false;   // 回転・反転は ThorVG
+      float pw = 0, ph = 0;
+      if (base->size(&pw, &ph) != tvg::Result::Success || pw <= 0 || ph <= 0)
+         return false;
+      // 絵の座標 → device: x' = ax * x + bx (ThorVG 経路と同じ写像)
+      const float ax = m.e11 * scale * dest.width() / src.width();
+      const float ay = m.e22 * scale * dest.height() / src.height();
+      const float bx = m.e11 * (dest.left - src.left * dest.width() / src.width()) + m.e13;
+      const float by = m.e22 * (dest.top - src.top * dest.height() / src.height()) + m.e23;
+      const float ox = std::floor(bx), oy = std::floor(by);
+      // 小数部は 1/8 px に丸めて絵に焼く (位置の小数ごとに作り直しすぎないように)
+      const float fx = std::round((bx - ox) * 8.0f) / 8.0f, fy = std::round((by - oy) * 8.0f) / 8.0f;
+      const int w = int(std::ceil(pw * ax + fx)), h = int(std::ceil(ph * ay + fy));
+      if (w <= 0 || h <= 0)
+         return true;
+      if (std::size_t(w) * h > (2u << 20))
+         return false;   // 大きな絵 (アトラスなど) は取っておかず ThorVG で
+
+      // 書く範囲: dest の device 矩形
+      const detail::soft_rect bounds{int(std::floor(m.e11 * dest.left + m.e13)),
+                                     int(std::floor(m.e22 * dest.top + m.e23)),
+                                     int(std::ceil(m.e11 * dest.right + m.e13)),
+                                     int(std::ceil(m.e22 * dest.bottom + m.e23))};
+      detail::soft_target t;
+      if (!begin_direct(t, &bounds))
+         return false;
+      auto const* e = picture_cache().get(base, ax, ay, fx, fy, w, h);
+      if (!e)
+         return false;
+      const int x0 = std::max({t.clip.x0, bounds.x0, int(ox)}), x1 = std::min({t.clip.x1, bounds.x1, int(ox) + w});
+      const int y0 = std::max({t.clip.y0, bounds.y0, int(oy)}), y1 = std::min({t.clip.y1, bounds.y1, int(oy) + h});
+      if (x0 >= x1 || y0 >= y1)
+         return true;
+      const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
+      const std::uint32_t a8 = std::uint32_t(ga * 255.0f + 0.5f);
+      if (!a8)
+         return true;
+      for (int y = y0; y < y1; ++y)
+         detail::blend_premul_span(t.pixels + std::size_t(y) * t.stride + x0,
+                                   e->pixels.data() + std::size_t(y - int(oy)) * w + (x0 - int(ox)),
+                                   x1 - x0, a8);
+      return true;
+   }
+
+   bool canvas::soft_draw(bool stroke)
+   {
+      auto const& style = stroke ? _state.stroke_style_data : _state.fill_style_data;
+      auto const* c = std::get_if<color>(&style);
+      auto const* gd = std::get_if<gradient_data>(&style);
+      if (!c && !(gd && gd->is_linear && !stroke && !gd->stops.empty()))
+         return false;   // 円形のグラデーションと線のグラデーションは ThorVG
+      if (!soft_mode() || !_buffer)
+         return false;
+      // これから塗る device 範囲 (制御点の外接矩形 + 線の太さ + AA の 1px)
+      detail::soft_rect bounds{0, 0, 0, 0};
+      {
+         auto const& m = _state.matrix;
+         float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+         for (auto const& p : _path_pts)
+         {
+            const float x = m.e11 * p.x + m.e12 * p.y + m.e13;
+            const float y = m.e21 * p.x + m.e22 * p.y + m.e23;
+            x0 = std::min(x0, x); y0 = std::min(y0, y);
+            x1 = std::max(x1, x); y1 = std::max(y1, y);
+         }
+         float pad = 1.0f;
+         if (stroke)
+            pad += 0.5f * _state.line_width_val * std::sqrt(std::fabs(m.e11 * m.e22 - m.e12 * m.e21)) * 1.5f;
+         bounds = {int(std::floor(x0 - pad)), int(std::floor(y0 - pad)),
+                   int(std::ceil(x1 + pad)), int(std::ceil(y1 + pad))};
+      }
+      detail::soft_target t;
+      if (!begin_direct(t, &bounds))
+         return false;
+      if (t.clip.empty() || _path_cmds.empty())
+         return true;
+      auto to8 = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+      static detail::soft_raster rs;
+      if (gd)
+      {
+         // 線形グラデーション。位置 t は user 空間で start→end へ射影した割合。
+         // device 画素からは逆行列で user へ戻すので、t は device 座標の 1 次式になる
+         static detail::soft_gradient g;
+         const tvg::Matrix inv = invert(_state.matrix);
+         const float dx = gd->end.x - gd->start.x, dy = gd->end.y - gd->start.y;
+         const float l2 = dx * dx + dy * dy;
+         if (l2 <= 0)
+            return false;
+         g.gx = (inv.e11 * dx + inv.e21 * dy) / l2;
+         g.gy = (inv.e12 * dx + inv.e22 * dy) / l2;
+         g.g0 = ((inv.e13 - gd->start.x) * dx + (inv.e23 - gd->start.y) * dy) / l2;
+         if (std::fabs(g.gx) < 1e-9f) g.gx = 0.0f;
+         // 色表: 止めの間を straight の RGBA で補間し、不透明度を掛けて前乗算 (端は延長)
+         auto const& stops = gd->stops;
+         const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
+         std::size_t si = 0;
+         for (int i = 0; i < 256; ++i)
+         {
+            const float tv = float(i) / 255.0f;
+            while (si + 1 < stops.size() && stops[si + 1].offset <= tv) ++si;
+            color col = stops[si].color;
+            if (tv <= stops.front().offset)
+               col = stops.front().color;
+            else if (si + 1 < stops.size())
+            {
+               auto const& s0 = stops[si];
+               auto const& s1 = stops[si + 1];
+               const float span = s1.offset - s0.offset;
+               const float f = span > 0 ? (tv - s0.offset) / span : 0.0f;
+               col = color{s0.color.red + (s1.color.red - s0.color.red) * f,
+                           s0.color.green + (s1.color.green - s0.color.green) * f,
+                           s0.color.blue + (s1.color.blue - s0.color.blue) * f,
+                           s0.color.alpha + (s1.color.alpha - s0.color.alpha) * f};
+            }
+            const std::uint32_t a8 = to8(col.alpha * ga);
+            g.lut[i] = (a8 << 24) | ((std::uint32_t(to8(col.red)) * a8 + 127) / 255 << 16)
+                     | ((std::uint32_t(to8(col.green)) * a8 + 127) / 255 << 8)
+                     | ((std::uint32_t(to8(col.blue)) * a8 + 127) / 255);
+         }
+         rs.fill(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
+                 _state.matrix, g);
+         return true;
+      }
+      const std::uint8_t a = to8(c->alpha * _state.global_alpha);
+      if (stroke)
+         rs.stroke(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
+                   _state.matrix, _state.line_width_val, to8(c->red), to8(c->green), to8(c->blue), a);
+      else
+         rs.fill(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
+                 _state.matrix, to8(c->red), to8(c->green), to8(c->blue), a);
+      return true;
    }
 
    ///////////////////////////////////////////////////////////////////////////
@@ -169,6 +450,7 @@ namespace cycfi { namespace elements
          return;
       _tvg_canvas->add(paint);
       _has_pending = true;
+      _pending_unbounded = true;
    }
 
    void canvas::flush_shapes()
@@ -180,6 +462,8 @@ namespace cycfi { namespace elements
          _tvg_canvas->sync();
          _tvg_canvas->remove();
          _has_pending = false;
+         _pending_unbounded = false;
+         _pend_any = false;
          ++_flush_gen;   // 以後、 キャッシュ済 paint を再び add してよい
       }
    }
@@ -393,6 +677,12 @@ namespace cycfi { namespace elements
 
    void canvas::fill()
    {
+      if (soft_mode() && soft_draw(false))
+      {
+         _path_cmds.clear();
+         _path_pts.clear();
+         return;
+      }
       auto* shape = make_shape();
       shape->fillRule(_state.fill_rule_val);
       apply_fill_to_shape(shape);
@@ -403,6 +693,7 @@ namespace cycfi { namespace elements
 
       _tvg_canvas->add(shape);
       _has_pending = true;
+      _pending_unbounded = true;
 
       _path_cmds.clear();
       _path_pts.clear();
@@ -410,6 +701,10 @@ namespace cycfi { namespace elements
 
    void canvas::fill_preserve()
    {
+      if (soft_mode() && soft_draw(false))
+      {
+         return;
+      }
       auto* shape = make_shape();
       shape->fillRule(_state.fill_rule_val);
       apply_fill_to_shape(shape);
@@ -420,11 +715,18 @@ namespace cycfi { namespace elements
 
       _tvg_canvas->add(shape);
       _has_pending = true;
+      _pending_unbounded = true;
       // Path is preserved (not cleared)
    }
 
    void canvas::stroke()
    {
+      if (soft_mode() && soft_draw(true))
+      {
+         _path_cmds.clear();
+         _path_pts.clear();
+         return;
+      }
       auto* shape = make_shape();
       apply_stroke_to_shape(shape);
       // No fill for stroke-only
@@ -436,6 +738,7 @@ namespace cycfi { namespace elements
 
       _tvg_canvas->add(shape);
       _has_pending = true;
+      _pending_unbounded = true;
 
       _path_cmds.clear();
       _path_pts.clear();
@@ -443,6 +746,10 @@ namespace cycfi { namespace elements
 
    void canvas::stroke_preserve()
    {
+      if (soft_mode() && soft_draw(true))
+      {
+         return;
+      }
       auto* shape = make_shape();
       apply_stroke_to_shape(shape);
       shape->fill(0, 0, 0, 0);
@@ -453,6 +760,7 @@ namespace cycfi { namespace elements
 
       _tvg_canvas->add(shape);
       _has_pending = true;
+      _pending_unbounded = true;
       // Path is preserved
    }
 
@@ -949,6 +1257,9 @@ namespace cycfi { namespace elements
       if (!base)
          return;
 
+      if (soft_mode() && draw_picture_direct(base, pm.scale(), src, dest))
+         return;
+
       auto* paint = base->duplicate();
       if (!paint)
          return;
@@ -1021,6 +1332,7 @@ namespace cycfi { namespace elements
 
       _tvg_canvas->add(pic);
       _has_pending = true;
+      note_pending(cl, ct, cr, cb);
    }
 
    ///////////////////////////////////////////////////////////////////////////
