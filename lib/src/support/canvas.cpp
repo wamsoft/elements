@@ -171,7 +171,11 @@ namespace cycfi { namespace elements
    {
       if (soft_mode_state < 0)
       {
+#if defined(__ORBIS__) || defined(__PROSPERO__)
+         const char* v = nullptr;   // 環境変数の無い SDK (std::getenv が無い)
+#else
          const char* v = std::getenv("ELEMENTS_RASTER");
+#endif
          soft_mode_state = (v && std::strcmp(v, "soft") == 0) ? 1 : 0;
       }
       return soft_mode_state != 0;
