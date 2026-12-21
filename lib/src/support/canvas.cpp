@@ -321,6 +321,19 @@ namespace cycfi { namespace elements
          _own_sink.reset();
    }
 
+   bool canvas::draw_cached_image(std::uint64_t id, std::uint32_t const* pixels, int w, int h,
+                                  int stride, int x, int y, std::uint8_t alpha)
+   {
+      if (!_sink || !soft_mode() || !id)
+         return false;
+      detail::soft_rect rc;
+      device_clip(rc.x0, rc.y0, rc.x1, rc.y1);
+      if (rc.x0 >= x + w || rc.x1 <= x || rc.y0 >= y + h || rc.y1 <= y)
+         return true;   // 見えない
+      commit_scratch();   // 順番を保つ
+      return _sink->draw_image(id, pixels, w, h, stride, x, y, alpha, rc);
+   }
+
    void canvas::commit_scratch()
    {
       if (!_scr_any)

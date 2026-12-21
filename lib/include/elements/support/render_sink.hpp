@@ -64,6 +64,20 @@ namespace cycfi::elements
 
       // 範囲を透明 (0) にする (重ねるのではなく置き換える)
       virtual void      clear(detail::soft_rect const& r) = 0;
+
+      // 中身の変わらない画像 (前乗算 ARGB、stride は画素数) を (x, y) に重ねる。id は
+      // 呼び出し側が付ける 0 以外の番号で、同じ id は必ず同じ画素 (使い回さない)。受け口は
+      // id で覚えておけば次からは画素を受け取り直さなくてよい (GPU のテクスチャに置いた
+      // ままにする等)。alpha は全体に掛ける不透明度、clip は書いてよい device 矩形。
+      // false を返すと呼び出し側が自分で描く (canvas::begin_direct の経路)。既定は false
+      virtual bool      draw_image(std::uint64_t id, std::uint32_t const* pixels, int w, int h,
+                                   int stride, int x, int y, std::uint8_t alpha,
+                                   detail::soft_rect const& clip)
+      {
+         (void)id; (void)pixels; (void)w; (void)h; (void)stride; (void)x; (void)y;
+         (void)alpha; (void)clip;
+         return false;
+      }
    };
 
    // 画素バッファへ CPU で描く受け口 (canvas が受け口無しで描くのと同じ結果になる)。
@@ -83,6 +97,9 @@ namespace cycfi::elements
       void              draw_bitmap(std::uint32_t const* pixels, int w, int h, int stride,
                                     int x, int y) override;
       void              clear(detail::soft_rect const& r) override;
+      bool              draw_image(std::uint64_t id, std::uint32_t const* pixels, int w, int h,
+                                   int stride, int x, int y, std::uint8_t alpha,
+                                   detail::soft_rect const& clip) override;
 
    private:
 

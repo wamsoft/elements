@@ -87,6 +87,13 @@ namespace cycfi { namespace elements
       void              set_render_sink(elements::render_sink* s);
       elements::render_sink* get_render_sink() const { return _sink; }
 
+      // 中身の変わらない画像 (前乗算 ARGB) を device の (x, y) に重ねる。受け口があれば
+      // render_sink::draw_image へ渡し (id の意味はそちら)、受け口が受け取れば true。
+      // 受け口が無い・受け取らないときは false で、呼び出し側は begin_direct で自分で描く。
+      // クリップ (canvas の切り抜き・viewport) は受け口へ渡す clip に入る
+      bool              draw_cached_image(std::uint64_t id, std::uint32_t const* pixels, int w, int h,
+                                          int stride, int x, int y, std::uint8_t alpha = 255);
+
       // 直接塗る描画先 (画素・大きさ・書いてよい矩形) を得る。soft モードでなければ false。
       // 保留中の ThorVG の描画と重なりうるときはそれを先に済ませるので、描画順は呼んだ順の
       // まま。bounds (これから塗る device 矩形) を渡すと、重ならないときは済ませずに続ける。

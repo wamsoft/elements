@@ -70,6 +70,20 @@ namespace cycfi::elements
                                    pixels + std::size_t(yy - y) * stride + (x0 - x), x1 - x0);
    }
 
+   bool soft_render_sink::draw_image(std::uint64_t, std::uint32_t const* pixels, int w, int h,
+                                     int stride, int x, int y, std::uint8_t alpha,
+                                     detail::soft_rect const& clip)
+   {
+      if (!_paths)
+         return false;   // bitmap: 全部画像の経路 (draw_bitmap) で確かめる
+      const int x0 = std::max({x, clip.x0, 0}), y0 = std::max({y, clip.y0, 0});
+      const int x1 = std::min({x + w, clip.x1, _width}), y1 = std::min({y + h, clip.y1, _height});
+      for (int yy = y0; yy < y1; ++yy)
+         detail::blend_premul_span(_pixels + std::size_t(yy) * _stride + x0,
+                                   pixels + std::size_t(yy - y) * stride + (x0 - x), x1 - x0, alpha);
+      return true;
+   }
+
    void soft_render_sink::clear(detail::soft_rect const& r)
    {
       detail::soft_target t;
