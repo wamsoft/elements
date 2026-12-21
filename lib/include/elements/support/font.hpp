@@ -122,6 +122,8 @@ namespace cycfi { namespace elements
 
    private:
 
+      void                 resolve(font_descr descr);   // 照合の本体 (font::font がキャッシュ越しに呼ぶ)
+
       friend class canvas;
       std::string         _family;     // Font family name
       std::string         _file;       // TTF file path

@@ -13,7 +13,9 @@
 #include <thorvg.h>
 
 
+#include <atomic>
 #include <map>
+#include <unordered_map>
 #include <set>
 #include <mutex>
 #include <sstream>
@@ -107,6 +109,11 @@ namespace cycfi { namespace elements
          static std::mutex mtx_;
          return mtx_;
       }
+
+      // font::font の照合結果を左右する状態 (登録・言語の置き換え表・既定の軸) の
+      // 世代。変えるたびに進め、照合結果のキャッシュはこれが変わったら捨てる。
+      std::atomic<unsigned> font_generation{0};
+      void bump_font_generation() { ++font_generation; }
 
       ////////////////////////////////////////////////////////////////////////
       // Variable-font instance suffix
@@ -373,6 +380,7 @@ namespace cycfi { namespace elements
          entry.stretch = uint8_t(stretch);
          entry.variable = variable;
          font_map()[family_alias].push_back(std::move(entry));
+         bump_font_generation();
       }
    }
 
@@ -411,6 +419,7 @@ namespace cycfi { namespace elements
          entry.stretch = uint8_t(stretch);
          entry.variable = variable;
          font_map()[family].push_back(std::move(entry));
+         bump_font_generation();
       }
 
       if (tvg::Text::load(file.c_str()) != tvg::Result::Success)
@@ -443,6 +452,7 @@ namespace cycfi { namespace elements
          entry.stretch = uint8_t(stretch);
          entry.variable = variable;
          font_map()[family].push_back(std::move(entry));
+         bump_font_generation();
       }
 
       // ThorVG indexes fonts by name. text_backend_tvg derives that name
@@ -505,6 +515,7 @@ namespace cycfi { namespace elements
          entry.stretch = uint8_t(stretch);
          entry.variable = variable;
          font_map()[family].push_back(std::move(entry));
+         bump_font_generation();
       }
 
       // ThorVG indexes fonts by name; text_backend_tvg derives that name via
@@ -639,7 +650,77 @@ namespace cycfi { namespace elements
       }
    }
 
+   namespace
+   {
+      // font::font の照合結果のキャッシュ。部品は描画・計測のたびに font_descr から
+      // font を作るので、照合 (families の分解・登録表の探索・言語の置き換え) が
+      // 毎フレーム走っていた。結果は登録の状態だけで決まるので、世代ごとに取っておく。
+      struct font_resolved
+      {
+         std::string family;
+         std::string file;
+         std::vector<std::string> fallback_files;
+      };
+
+      struct font_cache_state
+      {
+         std::mutex mutex;
+         unsigned generation = ~0u;
+         std::unordered_map<std::string, font_resolved> map;
+      };
+
+      font_cache_state& font_cache()
+      {
+         static font_cache_state st;
+         return st;
+      }
+
+      std::string font_cache_key(font_descr const& d)
+      {
+         std::string key;
+         key.reserve(d._families.size() + d._lang.size() + 5);
+         key.append(d._families.data(), d._families.size());
+         key += '\x1f';
+         key.append(d._lang.data(), d._lang.size());
+         key += '\x1f';
+         key += char(d._weight);
+         key += char(d._slant);
+         key += char(d._stretch);
+         return key;
+      }
+   }
+
    font::font(font_descr descr)
+   {
+      auto& cache = font_cache();
+      std::string const key = font_cache_key(descr);
+      unsigned const gen = font_generation.load();
+      {
+         std::lock_guard<std::mutex> lock(cache.mutex);
+         if (cache.generation != gen)
+         {
+            cache.map.clear();
+            cache.generation = gen;
+         }
+         else if (auto it = cache.map.find(key); it != cache.map.end())
+         {
+            _family = it->second.family;
+            _file = it->second.file;
+            _fallback_files = it->second.fallback_files;
+            _size = descr._size;
+            return;
+         }
+      }
+      resolve(descr);
+      {
+         std::lock_guard<std::mutex> lock(cache.mutex);
+         // 照合の途中で状態が変わっていたら、古い結果は取っておかない。
+         if (cache.generation == gen && font_generation.load() == gen && cache.map.size() < 4096)
+            cache.map.emplace(key, font_resolved{_family, _file, _fallback_files});
+      }
+   }
+
+   void font::resolve(font_descr descr)
    {
       // Language-aware family substitution: rewrite the families list for
       // the effective language before matching. The substituted string only
@@ -921,6 +1002,7 @@ namespace cycfi { namespace elements
          default_variations_map().erase(family);
       else
          default_variations_map()[family] = axes;
+      bump_font_generation();
 #endif
    }
 
@@ -933,6 +1015,7 @@ namespace cycfi { namespace elements
       auto& st = font_lang_state();
       std::lock_guard<std::mutex> lock(st.mutex);
       st.table = std::move(table);
+      bump_font_generation();
    }
 
    void set_font_language_entry(std::string const& lang,
@@ -947,10 +1030,12 @@ namespace cycfi { namespace elements
          if (key == lang)
          {
             e = std::move(entry);
+            bump_font_generation();
             return;
          }
       }
       st.table.emplace_back(lang, std::move(entry));
+      bump_font_generation();
    }
 
    void set_font_language(std::string const& lang)
@@ -958,6 +1043,7 @@ namespace cycfi { namespace elements
       auto& st = font_lang_state();
       std::lock_guard<std::mutex> lock(st.mutex);
       st.current = lang;
+      bump_font_generation();
    }
 
    std::string get_font_language()
