@@ -138,6 +138,7 @@ namespace cycfi { namespace elements
 
    canvas::~canvas()
    {
+      resolve_clear();
       if (_tvg_canvas)
       {
          flush();
@@ -200,7 +201,31 @@ namespace cycfi { namespace elements
       }
    }
 
-   bool canvas::begin_direct(detail::soft_target& out, detail::soft_rect const* bounds)
+   void canvas::defer_clear(int x0, int y0, int x1, int y1)
+   {
+      if (!_buffer)
+         return;
+      _clr_x0 = std::max(x0, 0); _clr_y0 = std::max(y0, 0);
+      _clr_x1 = std::min(x1, int(_width)); _clr_y1 = std::min(y1, int(_height));
+      _clr_pending = _clr_x0 < _clr_x1 && _clr_y0 < _clr_y1;
+      if (!soft_mode())
+         resolve_clear();
+   }
+
+   void canvas::resolve_clear()
+   {
+      if (!_clr_pending)
+         return;
+      _clr_pending = false;
+      detail::soft_target t;
+      t.pixels = _buffer;
+      t.width = int(_width);
+      t.height = int(_height);
+      t.stride = int(_width);
+      detail::clear_rect(t, {_clr_x0, _clr_y0, _clr_x1, _clr_y1});
+   }
+
+   bool canvas::begin_direct(detail::soft_target& out, detail::soft_rect const* bounds, bool take_clear)
    {
       if (!soft_mode() || !_buffer)
          return false;
@@ -214,6 +239,17 @@ namespace cycfi { namespace elements
              float(bounds->y0) < _pend_y1 + 1 && float(bounds->y1) > _pend_y0 - 1);
          if (overlap)
             flush_shapes();
+      }
+      out.zero = {};
+      if (_clr_pending)
+      {
+         if (take_clear)
+         {
+            out.zero = {_clr_x0, _clr_y0, _clr_x1, _clr_y1};
+            _clr_pending = false;
+         }
+         else
+            resolve_clear();
       }
       out.pixels = _buffer;
       out.width = int(_width);
@@ -391,10 +427,15 @@ namespace cycfi { namespace elements
                    int(std::ceil(x1 + pad)), int(std::ceil(y1 + pad))};
       }
       detail::soft_target t;
-      if (!begin_direct(t, &bounds))
+      // 単色の塗りだけは遅らせたクリアを引き受けられる (fill_axis_rect がまとめて書く)
+      if (!begin_direct(t, &bounds, !stroke && !gd))
          return false;
       if (t.clip.empty() || _path_cmds.empty())
+      {
+         if (!t.zero.empty())
+            detail::clear_rect(t, t.zero);
          return true;
+      }
       auto to8 = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
       static detail::soft_raster rs;
       if (gd)
@@ -494,6 +535,7 @@ namespace cycfi { namespace elements
    {
       if (_has_pending && _tvg_canvas)
       {
+         resolve_clear();
          _tvg_canvas->update();
          _tvg_canvas->draw(false);
          _tvg_canvas->sync();

@@ -54,6 +54,12 @@ namespace cycfi { namespace elements
       // Must be called before anything is drawn on this canvas.
       void              viewport(int x, int y, int w, int h);
 
+      // 描画先の矩形 [x0, x1) x [y0, y1) (device px) をゼロでクリアする。soft モードでは
+      // 最初に書くときまで遅らせ、最初の描画が単色の軸に沿った矩形 (背景) ならクリアと
+      // 塗りを 1 回の書き込みにまとめる。soft モードでなければその場でクリアする。
+      // 何も描かなくても canvas を捨てるときにはクリア済みになる。
+      void              defer_clear(int x0, int y0, int x1, int y1);
+
       // Finalize rendering (must call at end of frame)
       void              flush();
 
@@ -70,7 +76,10 @@ namespace cycfi { namespace elements
       // 直接塗る描画先 (画素・大きさ・書いてよい矩形) を得る。soft モードでなければ false。
       // 保留中の ThorVG の描画と重なりうるときはそれを先に済ませるので、描画順は呼んだ順の
       // まま。bounds (これから塗る device 矩形) を渡すと、重ならないときは済ませずに続ける。
-      bool              begin_direct(detail::soft_target& out, detail::soft_rect const* bounds = nullptr);
+      // take_clear = true なら、遅らせたクリアを済ませずに out.zero で渡す (受け取った側が
+      // その範囲のクリアを必ず済ませる。単色の fill だけが使う)。
+      bool              begin_direct(detail::soft_target& out, detail::soft_rect const* bounds = nullptr,
+                                     bool take_clear = false);
 
       // Add a paint to the current batch and mark it pending, so it is drawn
       // by the next flush together with the shapes around it (draw order =
@@ -394,6 +403,10 @@ namespace cycfi { namespace elements
 
       // viewport (部分再描画の範囲)。_vp_w < 0 は全面
       int                           _vp_x = 0, _vp_y = 0, _vp_w = -1, _vp_h = -1;
+      // 遅らせたクリア (defer_clear)
+      int                           _clr_x0 = 0, _clr_y0 = 0, _clr_x1 = 0, _clr_y1 = 0;
+      bool                          _clr_pending = false;
+      void                          resolve_clear();
       bool                          soft_draw(bool stroke);
       bool                          draw_picture_direct(tvg::Picture* base, float scale, elements::rect src, elements::rect dest);
       static std::uint64_t          _flush_gen;

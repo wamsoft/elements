@@ -28,7 +28,14 @@ namespace cycfi::elements::detail
       std::uint32_t* pixels = nullptr;      // ARGB8888 前乗算
       int width = 0, height = 0, stride = 0;   // stride は画素単位
       soft_rect clip;                         // 書いてよい範囲 (device px)
+      // 中身をゼロとみなす範囲 (遅らせたクリア、canvas::defer_clear)。空でなければ
+      // 単色の fill がこの範囲のクリアも兼ねる (ゼロへの合成は色をそのまま書くのと同じ
+      // なので、読まずに書くだけで済む)。fill 以外には渡さない
+      soft_rect zero;
    };
+
+   // 範囲をゼロで埋める (stride は t のもの)
+   void clear_rect(soft_target const& t, soft_rect const& r);
 
    // 前乗算 ARGB の区間合成 (source-over)。x86 は SSE2、ARM は NEON、ほかは整数演算。
    // 丸めは (x*k + 128 + ((x*k + 128) >> 8)) >> 8 = x*k/255 の四捨五入で、どの経路も同じ結果。

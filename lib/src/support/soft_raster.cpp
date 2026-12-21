@@ -165,8 +165,39 @@ namespace cycfi::elements::detail
       }
    }
 
+   void clear_rect(soft_target const& t, soft_rect const& r)
+   {
+      const int x0 = std::max(r.x0, 0), x1 = std::min(r.x1, t.width);
+      const int y0 = std::max(r.y0, 0), y1 = std::min(r.y1, t.height);
+      if (x0 >= x1 || y0 >= y1) return;
+      if (x0 == 0 && x1 == t.width && t.stride == t.width)
+      {
+         std::fill_n(t.pixels + std::size_t(y0) * t.stride, std::size_t(y1 - y0) * t.stride, 0u);
+         return;
+      }
+      for (int y = y0; y < y1; ++y)
+         std::fill_n(t.pixels + std::size_t(y) * t.stride + x0, x1 - x0, 0u);
+   }
+
    namespace
    {
+      // blend_cov をゼロの上に重ねた結果 (= 書くだけ)。丸めは blend_cov と同じ
+      inline void store_cov(std::uint32_t* dst, int n, std::uint32_t cov, std::uint32_t pa,
+                            std::uint32_t pr, std::uint32_t pg, std::uint32_t pb)
+      {
+         if (n <= 0) return;
+         std::uint32_t v = 0;
+         if (cov >= 256)
+            v = (pa << 24) | (pr << 16) | (pg << 8) | pb;
+         else if (cov)
+         {
+            const std::uint32_t sa = (pa * cov) >> 8;
+            if (sa)
+               v = (sa << 24) | (((pr * cov) >> 8) << 16) | (((pg * cov) >> 8) << 8) | ((pb * cov) >> 8);
+         }
+         std::fill_n(dst, n, v);
+      }
+
       // 単色 (前乗算の pa/pr/pg/pb) を被覆率 cov (0..256) で n 画素に重ねる
       inline void blend_cov(std::uint32_t* dst, int n, std::uint32_t cov, std::uint32_t pa,
                             std::uint32_t pr, std::uint32_t pg, std::uint32_t pb)
@@ -206,30 +237,66 @@ namespace cycfi::elements::detail
       // 4 点がどれも矩形の角にあること
       for (auto const& q : p)
          if ((q.x != x0 && q.x != x1) || (q.y != y0 && q.y != y1)) return false;
-      if (x1 <= x0 || y1 <= y0 || a == 0) return true;
+      soft_rect z = t.zero;   // 遅らせたクリアの範囲 (描画先の中に詰める)
+      z.x0 = std::max(z.x0, 0); z.y0 = std::max(z.y0, 0);
+      z.x1 = std::min(z.x1, t.width); z.y1 = std::min(z.y1, t.height);
+      const bool has_zero = !z.empty();
+      if (x1 <= x0 || y1 <= y0 || a == 0)
+      {
+         if (has_zero) clear_rect(t, z);
+         return true;
+      }
 
       const int cx0 = std::max(t.clip.x0, 0), cx1 = std::min(t.clip.x1, t.width);
       const int cy0 = std::max(t.clip.y0, 0), cy1 = std::min(t.clip.y1, t.height);
       const int py0 = std::max(int(std::floor(y0)), cy0), py1 = std::min(int(std::ceil(y1)), cy1);
       const int qx0 = int(std::floor(x0)), qx1 = int(std::floor(x1));   // 左右の端の列
-      if (py0 >= py1 || std::max(qx0, cx0) >= std::min(int(std::ceil(x1)), cx1)) return true;
+      if (py0 >= py1 || std::max(qx0, cx0) >= std::min(int(std::ceil(x1)), cx1))
+      {
+         if (has_zero) clear_rect(t, z);
+         return true;
+      }
 
       const std::uint32_t pa = a, pr = (r * a + 127) / 255, pg = (g * a + 127) / 255, pb = (b * a + 127) / 255;
       auto to256 = [](float c) { return c >= 1.0f ? 256u : c <= 0.0f ? 0u : std::uint32_t(c * 256.0f + 0.5f); };
       // 列の被覆率: 左端の列 / 中 (1) / 右端の列
       const float cl = (qx0 == qx1) ? (x1 - x0) : (float(qx0 + 1) - x0);
       const float cr = (qx0 == qx1) ? 0.0f : (x1 - float(qx1));
-      for (int y = py0; y < py1; ++y)
+      // 遅らせたクリアの範囲 z の中は «ゼロの上に重ねる» = 書くだけ。矩形が塗らない
+      // 部分 (z の中で矩形の外・クリップの外) はゼロを書く。z の外は普通に重ねる
+      const int wx0 = std::max(qx0, cx0);
+      const int wx1 = std::min((qx1 != qx0 && cr > 0.0f) ? qx1 + 1 : std::max(qx1, qx0 + 1), cx1);
+      auto put = [&](std::uint32_t* row, bool row_z, int xa, int xb, std::uint32_t cov) {
+         if (xa >= xb) return;
+         if (!row_z) { blend_cov(row + xa, xb - xa, cov, pa, pr, pg, pb); return; }
+         const int za = std::clamp(z.x0, xa, xb), zb = std::clamp(z.x1, xa, xb);
+         blend_cov(row + xa, za - xa, cov, pa, pr, pg, pb);
+         store_cov(row + za, zb - za, cov, pa, pr, pg, pb);
+         blend_cov(row + zb, xb - zb, cov, pa, pr, pg, pb);
+      };
+      const int ry0 = has_zero ? std::min(py0, z.y0) : py0;
+      const int ry1 = has_zero ? std::max(py1, z.y1) : py1;
+      for (int y = ry0; y < ry1; ++y)
       {
-         const float cy = std::min(float(y + 1), y1) - std::max(float(y), y0);
          std::uint32_t* row = t.pixels + std::size_t(y) * t.stride;
+         const bool row_z = has_zero && y >= z.y0 && y < z.y1;
+         if (y < py0 || y >= py1)
+         {
+            if (row_z) std::fill_n(row + z.x0, z.x1 - z.x0, 0u);
+            continue;
+         }
+         if (row_z)
+         {
+            if (z.x0 < wx0) std::fill_n(row + z.x0, std::min(wx0, z.x1) - z.x0, 0u);
+            if (wx1 < z.x1) { const int a0 = std::max(wx1, z.x0); std::fill_n(row + a0, z.x1 - a0, 0u); }
+         }
+         const float cy = std::min(float(y + 1), y1) - std::max(float(y), y0);
          if (qx0 >= cx0 && qx0 < cx1)
-            blend_cov(row + qx0, 1, to256(cl * cy), pa, pr, pg, pb);
+            put(row, row_z, qx0, qx0 + 1, to256(cl * cy));
          const int s0 = std::max(qx0 + 1, cx0), s1 = std::min(qx1, cx1);
-         if (s0 < s1)
-            blend_cov(row + s0, s1 - s0, to256(cy), pa, pr, pg, pb);
+         put(row, row_z, s0, s1, to256(cy));
          if (qx1 != qx0 && qx1 >= cx0 && qx1 < cx1 && cr > 0.0f)
-            blend_cov(row + qx1, 1, to256(cr * cy), pa, pr, pg, pb);
+            put(row, row_z, qx1, qx1 + 1, to256(cr * cy));
       }
       return true;
    }
@@ -531,6 +598,8 @@ namespace cycfi::elements::detail
       flatten(cmds, ncmds, pts, npts, m);
       if (!_grad && fill_axis_rect(t, r, g, b, a))
          return;
+      if (!t.zero.empty())
+         clear_rect(t, t.zero);   // 軸に沿った矩形でなければ先にクリアを済ませる
       _edges.clear();
       _bx0 = _by0 = 1e30f; _bx1 = _by1 = -1e30f;
       for (auto const& s : _subs)

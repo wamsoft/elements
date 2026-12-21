@@ -1808,17 +1808,6 @@ bool overlay_session::render_to_buffer_impl(std::uint32_t* pixel_buffer,
 		cl = 0; ct = 0; cr = buffer_w_px; cb = buffer_h_px;
 	}
 
-	if (partial) {
-		// ダーティ矩形内のみゼロクリア (他は前回描画のまま = クリップ外は不変)
-		for (int y = ct; y < cb; ++y) {
-			std::fill_n(pixel_buffer + static_cast<size_t>(y) * buffer_w_px + cl,
-			            cr - cl, 0u);
-		}
-	} else {
-		const size_t pixel_count = static_cast<size_t>(buffer_w_px) * buffer_h_px;
-		std::fill_n(pixel_buffer, pixel_count, 0u);
-	}
-
 	{
 		// 描画密度は「呼出側が確保した buffer サイズ ÷ view logical サイズ」から
 		// 毎回導出する (start() の pixel_scale 固定でなく)。 呼出側は buffer を
@@ -1832,6 +1821,10 @@ bool overlay_session::render_to_buffer_impl(std::uint32_t* pixel_buffer,
 		                static_cast<std::uint32_t>(buffer_w_px),
 		                static_cast<std::uint32_t>(buffer_h_px),
 		                render_scale };
+		// 描く範囲をゼロクリア (部分再描画ならダーティ矩形内だけ。他は前回描画のまま
+		// = クリップ外は不変)。CPU で直接塗るモードでは最初の描画まで遅らせ、背景の
+		// 矩形と 1 回の書き込みにまとめる (それ以外ではその場でクリア)
+		cnv.defer_clear(cl, ct, cr, cb);
 		if (partial) {
 			// (1) ラスタ範囲そのものを矩形へ狭める (ThorVG Canvas::viewport)。
 			//     canvas::clip() と違いシェイプ毎の clip 図形生成が要らない。
