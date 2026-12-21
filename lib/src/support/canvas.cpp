@@ -5,6 +5,9 @@
 =============================================================================*/
 #include <elements/support/canvas.hpp>
 #include <elements/support/detail/soft_raster.hpp>
+#if ELEMENTS_USE_THORVG
+#include <elements/support/detail/tvg_convert.hpp>
+#endif
 #include <cstdlib>
 #include <algorithm>
 #include <cstdint>
@@ -39,19 +42,42 @@ namespace cycfi { namespace elements
    std::shared_ptr<elements::text_backend> canvas::get_text_backend()
    {
       if (!_text_backend)
+      {
+#if ELEMENTS_USE_THORVG
          _text_backend = create_tvg_text_backend();
+#else
+         // ThorVG 無しのビルドには既定の文字の描き手が無い。ホストが差し込むまでは
+         // 何も描かない空の実装 (寸法は文字の大きさから大まかに出す)
+         struct null_text_backend : text_backend
+         {
+            void fill_text(canvas&, std::string_view, point) override {}
+            void stroke_text(canvas&, std::string_view, point) override {}
+            text_metrics measure_text(canvas& cnv, char const*) override
+            {
+               const float sz = cnv.get_state().font_size;
+               return {sz * 0.8f, sz * 0.2f, 0.0f, {0.0f, sz}};
+            }
+            font_metrics measure_font(canvas& cnv) override
+            {
+               const float sz = cnv.get_state().font_size;
+               return {sz * 0.8f, sz * 0.2f, sz, 0.0f};
+            }
+         };
+         _text_backend = std::make_shared<null_text_backend>();
+#endif
+      }
       return _text_backend;
    }
 
    ///////////////////////////////////////////////////////////////////////////
    // Matrix helpers
    ///////////////////////////////////////////////////////////////////////////
-   tvg::Matrix canvas::identity()
+   vg::matrix canvas::identity()
    {
       return {1, 0, 0, 0, 1, 0, 0, 0, 1};
    }
 
-   tvg::Matrix canvas::multiply(tvg::Matrix const& a, tvg::Matrix const& b)
+   vg::matrix canvas::multiply(vg::matrix const& a, vg::matrix const& b)
    {
       return {
          a.e11*b.e11 + a.e12*b.e21 + a.e13*b.e31,
@@ -68,7 +94,7 @@ namespace cycfi { namespace elements
       };
    }
 
-   tvg::Matrix canvas::invert(tvg::Matrix const& m)
+   vg::matrix canvas::invert(vg::matrix const& m)
    {
       float det = m.e11*(m.e22*m.e33 - m.e23*m.e32)
                 - m.e12*(m.e21*m.e33 - m.e23*m.e31)
@@ -93,7 +119,7 @@ namespace cycfi { namespace elements
       };
    }
 
-   point canvas::transform_point(tvg::Matrix const& m, point p)
+   point canvas::transform_point(vg::matrix const& m, point p)
    {
       return {
          m.e11*p.x + m.e12*p.y + m.e13,
@@ -113,8 +139,10 @@ namespace cycfi { namespace elements
       // EngineOption::None disables dirty region optimization.
       // Default mode clears changed regions with 0x00000000 before redraw,
       // causing black backgrounds around text glyphs.
+#if ELEMENTS_USE_THORVG
       _tvg_canvas = tvg::SwCanvas::gen(tvg::EngineOption::None);
       _tvg_canvas->target(buf, w, w, h, tvg::ColorSpace::ARGB8888);
+#endif
 
       _initial_matrix = {scale_, 0, 0, 0, scale_, 0, 0, 0, 1};
       _inv_initial = invert(_initial_matrix);
@@ -122,8 +150,11 @@ namespace cycfi { namespace elements
    }
 
    canvas::canvas(canvas&& rhs)
-    : _tvg_canvas(rhs._tvg_canvas)
-    , _buffer(rhs._buffer)
+    :
+#if ELEMENTS_USE_THORVG
+      _tvg_canvas(rhs._tvg_canvas),
+#endif
+      _buffer(rhs._buffer)
     , _width(rhs._width)
     , _height(rhs._height)
     , _scale(rhs._scale)
@@ -133,17 +164,23 @@ namespace cycfi { namespace elements
     , _initial_matrix(rhs._initial_matrix)
     , _inv_initial(rhs._inv_initial)
    {
+#if ELEMENTS_USE_THORVG
       rhs._tvg_canvas = nullptr;
+#else
+      rhs._buffer = nullptr;
+#endif
    }
 
    canvas::~canvas()
    {
       resolve_clear();
+#if ELEMENTS_USE_THORVG
       if (_tvg_canvas)
       {
          flush();
          delete _tvg_canvas;
       }
+#endif
    }
 
    ///////////////////////////////////////////////////////////////////////////
@@ -154,8 +191,10 @@ namespace cycfi { namespace elements
       // ThorVG allows changing the viewport only at the start of a rendering
       // sequence (before the first Canvas::add), which is where an offscreen
       // host calls this — right after constructing the canvas for the frame.
+#if ELEMENTS_USE_THORVG
       if (_tvg_canvas)
          _tvg_canvas->viewport(x, y, w, h);
+#endif
       _vp_x = x; _vp_y = y; _vp_w = w; _vp_h = h;
    }
 
@@ -170,6 +209,9 @@ namespace cycfi { namespace elements
 
    bool canvas::soft_mode()
    {
+#if !ELEMENTS_USE_THORVG
+      return true;   // ThorVG 無しでは常に自前で描く
+#endif
       if (soft_mode_state < 0)
       {
 #if defined(__ORBIS__) || defined(__PROSPERO__)
@@ -291,7 +333,9 @@ namespace cycfi { namespace elements
       struct picture_raster
       {
          void const* id = nullptr;      // 絵 (tvg::Picture) か画素の先頭
+#if ELEMENTS_USE_THORVG
          tvg::Picture* pic = nullptr;   // ref() して持つ (アドレスが再利用されないように)
+#endif
          std::shared_ptr<void const> keep;   // 画素の持ち主 (同上)
          float sx = 0, sy = 0, fx = 0, fy = 0;
          int w = 0, h = 0;
@@ -308,8 +352,10 @@ namespace cycfi { namespace elements
          // 終了時の静的破棄では何もしない (ThorVG の終了処理より後に走りうるため、絵の解放は OS に任せる)
          void clear()
          {
+#if ELEMENTS_USE_THORVG
             for (auto& e : entries)
                if (e.pic) e.pic->unref();
+#endif
             entries.clear();   // keep も一緒に放す
             total_px = 0;
          }
@@ -346,6 +392,7 @@ namespace cycfi { namespace elements
             return &add(std::move(e));
          }
 
+#if ELEMENTS_USE_THORVG
          picture_raster const* get(tvg::Picture* base, float sx, float sy, float fx, float fy, int w, int h)
          {
             for (auto& e : entries)
@@ -375,6 +422,7 @@ namespace cycfi { namespace elements
             e.id = base;
             return &add(std::move(e));
          }
+#endif
       };
 
       picture_raster_cache& picture_cache()
@@ -389,7 +437,12 @@ namespace cycfi { namespace elements
       auto const& m = _state.matrix;
       const float scale = pm.scale();
       std::uint32_t const* px = pm.pixels();
+#if ELEMENTS_USE_THORVG
       tvg::Picture* base = px ? nullptr : pm.picture();
+#else
+      if (!px)
+         return true;   // 画素の無い絵 (ベクタ) は描けない
+#endif
       const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
       const std::uint32_t a8 = std::uint32_t(ga * 255.0f + 0.5f);
       const int pw = pm.pixel_width(), ph = pm.pixel_height();
@@ -480,8 +533,12 @@ namespace cycfi { namespace elements
       }
       else
       {
+#if ELEMENTS_USE_THORVG
          auto const* e = px ? picture_cache().get(pm, ax, ay, fx, fy, w, h)
                             : picture_cache().get(base, ax, ay, fx, fy, w, h);
+#else
+         auto const* e = picture_cache().get(pm, ax, ay, fx, fy, w, h);
+#endif
          if (!e)
             return false;
          img = e->pixels.data();
@@ -504,7 +561,7 @@ namespace cycfi { namespace elements
       if (!gd || gd->stops.empty())
          return false;
       auto to8 = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
-      const tvg::Matrix inv = invert(_state.matrix);
+      const vg::matrix inv = invert(_state.matrix);
       if (gd->is_linear)
       {
          // 線形: 位置 t は user 空間で start→end へ射影した割合。device 画素からは
@@ -630,7 +687,7 @@ namespace cycfi { namespace elements
                       _state.matrix, _state.line_width_val, g);
          else
             rs.fill(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
-                    _state.matrix, g);
+                    _state.matrix, g, _state.fill_rule_val == vg::fill_rule::EvenOdd);
          return true;
       }
       const std::uint8_t a = to8(c->alpha * _state.global_alpha);
@@ -639,7 +696,8 @@ namespace cycfi { namespace elements
                    _state.matrix, _state.line_width_val, to8(c->red), to8(c->green), to8(c->blue), a);
       else
          rs.fill(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
-                 _state.matrix, to8(c->red), to8(c->green), to8(c->blue), a);
+                 _state.matrix, to8(c->red), to8(c->green), to8(c->blue), a,
+                 _state.fill_rule_val == vg::fill_rule::EvenOdd);
       return true;
    }
 
@@ -651,6 +709,7 @@ namespace cycfi { namespace elements
       flush_shapes();
    }
 
+#if ELEMENTS_USE_THORVG
    void canvas::add_pending(tvg::Paint* paint)
    {
       if (!paint || !_tvg_canvas)
@@ -660,8 +719,13 @@ namespace cycfi { namespace elements
       _pending_unbounded = true;
    }
 
+#endif
+
    void canvas::flush_shapes()
    {
+#if !ELEMENTS_USE_THORVG
+      return;   // 自前の描画は塗った時点で済んでいる
+#else
       if (_has_pending && _tvg_canvas)
       {
          resolve_clear();
@@ -674,17 +738,19 @@ namespace cycfi { namespace elements
          _pend_any = false;
          ++_flush_gen;   // 以後、 キャッシュ済 paint を再び add してよい
       }
+#endif
    }
 
    ///////////////////////////////////////////////////////////////////////////
    // Shape creation helpers
    ///////////////////////////////////////////////////////////////////////////
+#if ELEMENTS_USE_THORVG
    tvg::Shape* canvas::make_shape() const
    {
       auto* shape = tvg::Shape::gen();
       if (!_path_cmds.empty())
-         shape->appendPath(_path_cmds.data(), _path_cmds.size(),
-                           _path_pts.data(), _path_pts.size());
+         shape->appendPath(detail::to_tvg(_path_cmds.data()), _path_cmds.size(),
+                           detail::to_tvg(_path_pts.data()), _path_pts.size());
       return shape;
    }
 
@@ -693,16 +759,16 @@ namespace cycfi { namespace elements
       if (!_state.clip)
          return nullptr;
       auto* shape = tvg::Shape::gen();
-      shape->appendPath(_state.clip->cmds.data(), _state.clip->cmds.size(),
-                        _state.clip->pts.data(), _state.clip->pts.size());
-      shape->transform(_state.clip->transform);
-      shape->fillRule(_state.clip->rule);
+      shape->appendPath(detail::to_tvg(_state.clip->cmds.data()), _state.clip->cmds.size(),
+                        detail::to_tvg(_state.clip->pts.data()), _state.clip->pts.size());
+      shape->transform(detail::to_tvg(_state.clip->transform));
+      shape->fillRule(detail::to_tvg(_state.clip->rule));
       return shape;
    }
 
    void canvas::apply_transform(tvg::Paint* paint) const
    {
-      paint->transform(_state.matrix);
+      paint->transform(detail::to_tvg(_state.matrix));
    }
 
    void canvas::apply_fill_to_shape(tvg::Shape* shape) const
@@ -796,7 +862,7 @@ namespace cycfi { namespace elements
                });
             }
             grad->colorStops(stops.data(), stops.size());
-            grad->transform(_state.matrix);
+            grad->transform(detail::to_tvg(_state.matrix));
             shape->strokeFill(grad);
          }
          else
@@ -817,18 +883,19 @@ namespace cycfi { namespace elements
                });
             }
             grad->colorStops(stops.data(), stops.size());
-            grad->transform(_state.matrix);
+            grad->transform(detail::to_tvg(_state.matrix));
             shape->strokeFill(grad);
          }
       }
    }
+#endif
 
    ///////////////////////////////////////////////////////////////////////////
    // Transforms
    ///////////////////////////////////////////////////////////////////////////
    void canvas::translate(point p)
    {
-      tvg::Matrix t = {1, 0, p.x, 0, 1, p.y, 0, 0, 1};
+      vg::matrix t = {1, 0, p.x, 0, 1, p.y, 0, 0, 1};
       _state.matrix = multiply(_state.matrix, t);
    }
 
@@ -836,13 +903,13 @@ namespace cycfi { namespace elements
    {
       float c = std::cos(rad);
       float s = std::sin(rad);
-      tvg::Matrix r = {c, -s, 0, s, c, 0, 0, 0, 1};
+      vg::matrix r = {c, -s, 0, s, c, 0, 0, 0, 1};
       _state.matrix = multiply(_state.matrix, r);
    }
 
    void canvas::scale(point p)
    {
-      tvg::Matrix s = {p.x, 0, 0, 0, p.y, 0, 0, 0, 1};
+      vg::matrix s = {p.x, 0, 0, 0, p.y, 0, 0, 0, 1};
       _state.matrix = multiply(_state.matrix, s);
    }
 
@@ -850,21 +917,21 @@ namespace cycfi { namespace elements
    {
       // Match Cairo: cairo_matrix_init(&mat, 1, 0, sx, 1, 0, sy)
       // x' = x + sx*y, y' = y + sy
-      tvg::Matrix m = {1, sx, 0, 0, 1, sy, 0, 0, 1};
+      vg::matrix m = {1, sx, 0, 0, 1, sy, 0, 0, 1};
       _state.matrix = multiply(_state.matrix, m);
    }
 
    point canvas::device_to_user(point p) const
    {
       // Compute relative transform (current vs initial)
-      tvg::Matrix xaf = multiply(_state.matrix, _inv_initial);
-      tvg::Matrix inv_xaf = invert(xaf);
+      vg::matrix xaf = multiply(_state.matrix, _inv_initial);
+      vg::matrix inv_xaf = invert(xaf);
       return transform_point(inv_xaf, p);
    }
 
    point canvas::user_to_device(point p) const
    {
-      tvg::Matrix xaf = multiply(_state.matrix, _inv_initial);
+      vg::matrix xaf = multiply(_state.matrix, _inv_initial);
       return transform_point(xaf, p);
    }
 
@@ -879,7 +946,7 @@ namespace cycfi { namespace elements
 
    void canvas::close_path()
    {
-      _path_cmds.push_back(tvg::PathCommand::Close);
+      _path_cmds.push_back(vg::path_command::Close);
       _current_pt = _subpath_start;
    }
 
@@ -891,8 +958,13 @@ namespace cycfi { namespace elements
          _path_pts.clear();
          return;
       }
+#if !ELEMENTS_USE_THORVG
+      _path_cmds.clear();
+      _path_pts.clear();
+      return;   // 自前で塗れない塗り (無効なグラデーションなど) は描かない
+#else
       auto* shape = make_shape();
-      shape->fillRule(_state.fill_rule_val);
+      shape->fillRule(detail::to_tvg(_state.fill_rule_val));
       apply_fill_to_shape(shape);
       apply_transform(shape);
 
@@ -902,6 +974,7 @@ namespace cycfi { namespace elements
       _tvg_canvas->add(shape);
       _has_pending = true;
       _pending_unbounded = true;
+#endif
 
       _path_cmds.clear();
       _path_pts.clear();
@@ -913,8 +986,11 @@ namespace cycfi { namespace elements
       {
          return;
       }
+#if !ELEMENTS_USE_THORVG
+      return;   // 自前で塗れない塗り (無効なグラデーションなど) は描かない
+#else
       auto* shape = make_shape();
-      shape->fillRule(_state.fill_rule_val);
+      shape->fillRule(detail::to_tvg(_state.fill_rule_val));
       apply_fill_to_shape(shape);
       apply_transform(shape);
 
@@ -924,6 +1000,7 @@ namespace cycfi { namespace elements
       _tvg_canvas->add(shape);
       _has_pending = true;
       _pending_unbounded = true;
+#endif
       // Path is preserved (not cleared)
    }
 
@@ -935,6 +1012,11 @@ namespace cycfi { namespace elements
          _path_pts.clear();
          return;
       }
+#if !ELEMENTS_USE_THORVG
+      _path_cmds.clear();
+      _path_pts.clear();
+      return;   // 自前で塗れない塗り (無効なグラデーションなど) は描かない
+#else
       auto* shape = make_shape();
       apply_stroke_to_shape(shape);
       // No fill for stroke-only
@@ -947,6 +1029,7 @@ namespace cycfi { namespace elements
       _tvg_canvas->add(shape);
       _has_pending = true;
       _pending_unbounded = true;
+#endif
 
       _path_cmds.clear();
       _path_pts.clear();
@@ -958,6 +1041,9 @@ namespace cycfi { namespace elements
       {
          return;
       }
+#if !ELEMENTS_USE_THORVG
+      return;   // 自前で塗れない塗り (無効なグラデーションなど) は描かない
+#else
       auto* shape = make_shape();
       apply_stroke_to_shape(shape);
       shape->fill(0, 0, 0, 0);
@@ -969,13 +1055,14 @@ namespace cycfi { namespace elements
       _tvg_canvas->add(shape);
       _has_pending = true;
       _pending_unbounded = true;
+#endif
       // Path is preserved
    }
 
    void canvas::clip()
    {
       // Compute the bounding box of the new clip path in device coordinates
-      auto transform_pt = [](tvg::Matrix const& m, tvg::Point const& p) -> tvg::Point {
+      auto transform_pt = [](vg::matrix const& m, vg::point const& p) -> vg::point {
          return {m.e11*p.x + m.e12*p.y + m.e13,
                  m.e21*p.x + m.e22*p.y + m.e23};
       };
@@ -1020,11 +1107,11 @@ namespace cycfi { namespace elements
       // (identity transform since coordinates are already in device space)
       auto cd = std::make_shared<clip_data>();
       cd->cmds = {
-         tvg::PathCommand::MoveTo,
-         tvg::PathCommand::LineTo,
-         tvg::PathCommand::LineTo,
-         tvg::PathCommand::LineTo,
-         tvg::PathCommand::Close
+         vg::path_command::MoveTo,
+         vg::path_command::LineTo,
+         vg::path_command::LineTo,
+         vg::path_command::LineTo,
+         vg::path_command::Close
       };
       cd->pts = {
          {new_min_x, new_min_y},
@@ -1033,7 +1120,7 @@ namespace cycfi { namespace elements
          {new_min_x, new_max_y}
       };
       cd->transform = {1, 0, 0, 0, 1, 0, 0, 0, 1}; // identity
-      cd->rule = tvg::FillRule::NonZero;
+      cd->rule = vg::fill_rule::NonZero;
       _state.clip = cd;
 
       _path_cmds.clear();
@@ -1076,18 +1163,18 @@ namespace cycfi { namespace elements
       size_t pt_idx = 0;
       float px = p.x, py = p.y;
 
-      tvg::Point prev = {0, 0};
+      vg::point prev = {0, 0};
       bool have_prev = false;
 
       for (size_t i = 0; i < _path_cmds.size(); ++i)
       {
          switch (_path_cmds[i])
          {
-            case tvg::PathCommand::MoveTo:
+            case vg::path_command::MoveTo:
                prev = _path_pts[pt_idx++];
                have_prev = true;
                break;
-            case tvg::PathCommand::LineTo:
+            case vg::path_command::LineTo:
             {
                auto cur = _path_pts[pt_idx++];
                if (have_prev)
@@ -1104,18 +1191,18 @@ namespace cycfi { namespace elements
                prev = cur;
                break;
             }
-            case tvg::PathCommand::CubicTo:
+            case vg::path_command::CubicTo:
                // Approximate: skip complex cubic intersection
                pt_idx += 3;
                if (pt_idx <= _path_pts.size())
                   prev = _path_pts[pt_idx - 1];
                break;
-            case tvg::PathCommand::Close:
+            case vg::path_command::Close:
                break;
          }
       }
 
-      if (_state.fill_rule_val == tvg::FillRule::EvenOdd)
+      if (_state.fill_rule_val == vg::fill_rule::EvenOdd)
          return (crossings & 1) != 0;
       else
          return crossings != 0;
@@ -1140,7 +1227,7 @@ namespace cycfi { namespace elements
 
    void canvas::move_to(point p)
    {
-      _path_cmds.push_back(tvg::PathCommand::MoveTo);
+      _path_cmds.push_back(vg::path_command::MoveTo);
       _path_pts.push_back({p.x, p.y});
       _subpath_start = {p.x, p.y};
       _current_pt = {p.x, p.y};
@@ -1148,7 +1235,7 @@ namespace cycfi { namespace elements
 
    void canvas::line_to(point p)
    {
-      _path_cmds.push_back(tvg::PathCommand::LineTo);
+      _path_cmds.push_back(vg::path_command::LineTo);
       _path_pts.push_back({p.x, p.y});
       _current_pt = {p.x, p.y};
    }
@@ -1202,18 +1289,18 @@ namespace cycfi { namespace elements
 
          if (i == 0 && _path_cmds.empty())
          {
-            _path_cmds.push_back(tvg::PathCommand::MoveTo);
+            _path_cmds.push_back(vg::path_command::MoveTo);
             _path_pts.push_back({x1, y1});
             _subpath_start = {x1, y1};
          }
          else if (i == 0)
          {
             // Line to start of arc if path already has content
-            _path_cmds.push_back(tvg::PathCommand::LineTo);
+            _path_cmds.push_back(vg::path_command::LineTo);
             _path_pts.push_back({x1, y1});
          }
 
-         _path_cmds.push_back(tvg::PathCommand::CubicTo);
+         _path_cmds.push_back(vg::path_command::CubicTo);
          _path_pts.push_back({cx1, cy1});
          _path_pts.push_back({cx2, cy2});
          _path_pts.push_back({x2, y2});
@@ -1228,19 +1315,19 @@ namespace cycfi { namespace elements
 
    void canvas::add_rect(struct rect r)
    {
-      _path_cmds.push_back(tvg::PathCommand::MoveTo);
+      _path_cmds.push_back(vg::path_command::MoveTo);
       _path_pts.push_back({r.left, r.top});
 
-      _path_cmds.push_back(tvg::PathCommand::LineTo);
+      _path_cmds.push_back(vg::path_command::LineTo);
       _path_pts.push_back({r.right, r.top});
 
-      _path_cmds.push_back(tvg::PathCommand::LineTo);
+      _path_cmds.push_back(vg::path_command::LineTo);
       _path_pts.push_back({r.right, r.bottom});
 
-      _path_cmds.push_back(tvg::PathCommand::LineTo);
+      _path_cmds.push_back(vg::path_command::LineTo);
       _path_pts.push_back({r.left, r.bottom});
 
-      _path_cmds.push_back(tvg::PathCommand::Close);
+      _path_cmds.push_back(vg::path_command::Close);
 
       _subpath_start = {r.left, r.top};
       _current_pt = {r.left, r.top};
@@ -1312,8 +1399,8 @@ namespace cycfi { namespace elements
    void canvas::fill_rule(fill_rule_enum rule)
    {
       _state.fill_rule_val = (rule == fill_winding)
-         ? tvg::FillRule::NonZero
-         : tvg::FillRule::EvenOdd;
+         ? vg::fill_rule::NonZero
+         : vg::fill_rule::EvenOdd;
    }
 
    ///////////////////////////////////////////////////////////////////////////
@@ -1461,11 +1548,17 @@ namespace cycfi { namespace elements
           dest.width() <= 0 || dest.height() <= 0)
          return;
 
+#if ELEMENTS_USE_THORVG
       if (!pm.pixels() && !pm.picture())
          return;
+#else
+      if (!pm.pixels())
+         return;
+#endif
 
       if (soft_mode() && draw_picture_direct(pm, src, dest))
          return;
+#if ELEMENTS_USE_THORVG
 
       auto* base = pm.picture();
       if (!base)
@@ -1493,12 +1586,12 @@ namespace cycfi { namespace elements
       float tx = dest.left - src.left * dest.width()  / src.width();
       float ty = dest.top  - src.top  * dest.height() / src.height();
 
-      tvg::Matrix mat = {sx, 0, tx, 0, sy, ty, 0, 0, 1};
-      pic->transform(multiply(_state.matrix, mat));
+      vg::matrix mat = {sx, 0, tx, 0, sy, ty, 0, 0, 1};
+      pic->transform(detail::to_tvg(multiply(_state.matrix, mat)));
 
       // Clip to dest rectangle (in device coords), intersected with state clip
       auto& m = _state.matrix;
-      auto tx_pt = [&m](float x, float y) -> tvg::Point {
+      auto tx_pt = [&m](float x, float y) -> vg::point {
          return {m.e11*x + m.e12*y + m.e13, m.e21*x + m.e22*y + m.e23};
       };
       // Transform dest corners to device space
@@ -1544,6 +1637,7 @@ namespace cycfi { namespace elements
       _tvg_canvas->add(pic);
       _has_pending = true;
       note_pending(cl, ct, cr, cb);
+#endif
    }
 
    ///////////////////////////////////////////////////////////////////////////

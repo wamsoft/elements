@@ -61,7 +61,7 @@ if (TARGET cycfi::elements)
 	target_link_libraries(elements_modal PUBLIC cycfi::elements)
 endif()
 
-if (TARGET thorvg)
+if (TARGET thorvg AND (NOT DEFINED ELEMENTS_USE_THORVG OR ELEMENTS_USE_THORVG))
 	target_link_libraries(elements_modal PRIVATE thorvg)
 endif()
 

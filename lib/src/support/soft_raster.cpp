@@ -304,11 +304,11 @@ namespace cycfi::elements::detail
    ////////////////////////////////////////////////////////////////////////////
    // path → 折れ線 (device 座標)
    ////////////////////////////////////////////////////////////////////////////
-   void soft_raster::flatten(tvg::PathCommand const* cmds, std::size_t ncmds,
-                             tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m)
+   void soft_raster::flatten(vg::path_command const* cmds, std::size_t ncmds,
+                             vg::point const* pts, std::size_t npts, vg::matrix const& m)
    {
       _subs.clear();
-      auto xf = [&m](tvg::Point const& p) -> pt {
+      auto xf = [&m](vg::point const& p) -> pt {
          return { m.e11 * p.x + m.e12 * p.y + m.e13, m.e21 * p.x + m.e22 * p.y + m.e23 };
       };
       std::size_t pi = 0;
@@ -317,19 +317,19 @@ namespace cycfi::elements::detail
       {
          switch (cmds[i])
          {
-            case tvg::PathCommand::MoveTo:
+            case vg::path_command::MoveTo:
                if (pi >= npts) return;
                cur = xf(pts[pi++]);
                _subs.push_back({});
                _subs.back().p.push_back(cur);
                break;
-            case tvg::PathCommand::LineTo:
+            case vg::path_command::LineTo:
                if (pi >= npts) return;
                if (_subs.empty()) { _subs.push_back({}); _subs.back().p.push_back(cur); }
                cur = xf(pts[pi++]);
                _subs.back().p.push_back(cur);
                break;
-            case tvg::PathCommand::CubicTo:
+            case vg::path_command::CubicTo:
             {
                if (pi + 3 > npts) return;
                if (_subs.empty()) { _subs.push_back({}); _subs.back().p.push_back(cur); }
@@ -349,7 +349,7 @@ namespace cycfi::elements::detail
                cur = p3;
                break;
             }
-            case tvg::PathCommand::Close:
+            case vg::path_command::Close:
                if (!_subs.empty())
                {
                   _subs.back().closed = true;
@@ -578,8 +578,14 @@ namespace cycfi::elements::detail
          const std::uint32_t sa = (pa * cov) >> 8, sr = (pr * cov) >> 8, sg = (pg * cov) >> 8, sb = (pb * cov) >> 8;
          if (sa) blend_solid_span(dst, n, (sa << 24) | (sr << 16) | (sg << 8) | sb);
       };
-      auto to_cov = [](float sum) -> std::uint32_t {
+      auto to_cov = [eo = _even_odd](float sum) -> std::uint32_t {
          float c = std::fabs(sum);
+         if (eo)
+         {
+            // 偶奇: 重なりの回数の偶奇で折り返す (2 回 = 0、1 回 = 1、縁は端数のまま)
+            c = std::fmod(c, 2.0f);
+            if (c > 1.0f) c = 2.0f - c;
+         }
          return c >= 1.0f ? 256u : std::uint32_t(c * 256.0f + 0.5f);
       };
 
@@ -639,11 +645,14 @@ namespace cycfi::elements::detail
       }
    }
 
-   void soft_raster::fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                          tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m,
-                          std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a)
+   void soft_raster::fill(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                          vg::point const* pts, std::size_t npts, vg::matrix const& m,
+                          std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a,
+                          bool even_odd)
    {
       flatten(cmds, ncmds, pts, npts, m);
+      _even_odd = even_odd;
+      struct reset { bool& f; ~reset() { f = false; } } reset_eo{_even_odd};
       if (!_grad && fill_axis_rect(t, r, g, b, a))
          return;
       if (!t.zero.empty())
@@ -680,12 +689,12 @@ namespace cycfi::elements::detail
       return 0.0f;
    }
 
-   void soft_raster::fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                          tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m,
-                          soft_gradient const& grad)
+   void soft_raster::fill(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                          vg::point const* pts, std::size_t npts, vg::matrix const& m,
+                          soft_gradient const& grad, bool even_odd)
    {
       _grad = &grad;
-      fill(t, cmds, ncmds, pts, npts, m, 0, 0, 0, 255);
+      fill(t, cmds, ncmds, pts, npts, m, 0, 0, 0, 255, even_odd);
       _grad = nullptr;
    }
 
@@ -822,8 +831,8 @@ namespace cycfi::elements::detail
       }
    }
 
-   void soft_raster::stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                            tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+   void soft_raster::stroke(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                            vg::point const* pts, std::size_t npts, vg::matrix const& m, float width,
                             std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a)
    {
       flatten(cmds, ncmds, pts, npts, m);
@@ -869,8 +878,8 @@ namespace cycfi::elements::detail
       render(t, r, g, b, a);
    }
 
-   void soft_raster::stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                            tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+   void soft_raster::stroke(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                            vg::point const* pts, std::size_t npts, vg::matrix const& m, float width,
                             soft_gradient const& grad)
    {
       _grad = &grad;

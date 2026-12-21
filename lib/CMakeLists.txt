@@ -8,6 +8,15 @@ cmake_minimum_required(VERSION 3.16.0)
 
 include(FetchContent)
 
+# ThorVG を使うか。OFF にすると ThorVG をビルドもリンクもせず、図形と画像は自前の
+# 描画 (soft raster) だけで描く。そのときホストは文字の描き手 (canvas::set_text_backend)・
+# 字形の配置 (set_glyph_layout_backend)・フォント (set_font_backend) を差し込むこと
+# (既定の実装は無い)。SVG は vector_image_rasterizer を差し込んだときだけ読める。
+option(ELEMENTS_USE_THORVG "Use ThorVG for rendering (OFF: built-in CPU rasterizer only, host supplies text)" ON)
+# register_font が `file` をホストのフォントのキーとして font_backend にそのまま渡す
+# (バイトを読まない)。ThorVG の gw ローダ (TVG_LOADER_GW) のときは常に ON 扱い。
+option(ELEMENTS_HOST_FONT_KEYS "register_font passes the name to the font backend as a host key" OFF)
+
 ###############################################################################
 # Sources (and Resources)
 
@@ -62,7 +71,6 @@ set(ELEMENTS_SOURCES
    src/support/a11y_tree.cpp
    src/support/canvas.cpp
    src/support/soft_raster.cpp
-   src/support/text_backend_tvg.cpp
    src/support/draw_utils.cpp
    src/support/font.cpp
    src/support/glyphs.cpp
@@ -145,6 +153,7 @@ set(ELEMENTS_HEADERS
    include/elements/support.hpp
    include/elements/support/block_text.hpp
    include/elements/support/canvas.hpp
+   include/elements/support/vector_types.hpp
    include/elements/support/circle.hpp
    include/elements/support/color.hpp
    include/elements/support/context.hpp
@@ -259,6 +268,16 @@ target_link_libraries(elements PUBLIC cycfi::infra)
 # Dependencies: ThorVG (submodule), FreeType (vcpkg), HarfBuzz (via ThorVG)
 ###############################################################################
 
+if(NOT ELEMENTS_USE_THORVG)
+   # ThorVG 無し: 字形の配置とフォントはホストが差し込む (空の差し込み口だけ持つ)
+   target_compile_definitions(elements PUBLIC ELEMENTS_USE_THORVG=0)
+   target_sources(elements PRIVATE src/support/backend_slots.cpp)
+   if(ELEMENTS_HOST_FONT_KEYS)
+      target_compile_definitions(elements PRIVATE ELEMENTS_HOST_FONT_KEYS=1)
+   endif()
+else()
+target_sources(elements PRIVATE src/support/text_backend_tvg.cpp)
+
 # ThorVG loader options
 option(TVG_BUILD_SHARED "Build shared library" OFF)
 option(TVG_LOADER_SVG "Enable SVG Loader" ON)
@@ -307,14 +326,18 @@ target_link_libraries(elements PUBLIC thorvg)
 if(TVG_LOADER_GW)
    target_sources(elements PRIVATE src/support/glyph_layout_gw.cpp)
    # font.cpp の register_font をホストキー渡し (ゼロコピー) 分岐へ
-   target_compile_definitions(elements PRIVATE ELEMENTS_TVG_GW=1)
+   target_compile_definitions(elements PRIVATE ELEMENTS_HOST_FONT_KEYS=1)
 else()
    target_sources(elements PRIVATE src/support/glyph_layout_ft.cpp)
    # FreeType / HarfBuzz: どちらも ThorVG 側で setup 済み。elements も
    # glyph_layout_ft.cpp で直接 API を呼ぶので PUBLIC でリンクする。
    find_package(freetype CONFIG REQUIRED)
    target_link_libraries(elements PUBLIC freetype harfbuzz)
+   if(ELEMENTS_HOST_FONT_KEYS)
+      target_compile_definitions(elements PRIVATE ELEMENTS_HOST_FONT_KEYS=1)
+   endif()
 endif()
+endif() # ELEMENTS_USE_THORVG
 
 ###############################################################################
 # Global options

@@ -9,7 +9,10 @@
 #include <elements/support/resource_paths.hpp>
 #include <infra/filesystem.hpp>
 #include <SDL3/SDL.h>
+#include <elements/support/vector_types.hpp>
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 #include <vector>
 
 namespace cycfi::elements
@@ -25,7 +28,9 @@ namespace cycfi::elements
       SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD);
 
       // Initialize ThorVG rendering engine
+#if ELEMENTS_USE_THORVG
       tvg::Initializer::init(4);
+#endif
 
 #if defined(ELEMENTS_FILE_IO_SUPPORT)
       // Load fonts from exe-relative resources directory
@@ -60,7 +65,9 @@ namespace cycfi::elements
       // the font loaders, and their static destructors then touch the
       // already destroyed font manager at exit (an abort on macOS).
       detail::release_shared_scratch();
+#if ELEMENTS_USE_THORVG
       tvg::Initializer::term();
+#endif
       SDL_Quit();
    }
 

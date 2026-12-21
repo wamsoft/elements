@@ -14,7 +14,10 @@
 #include <elements/support/detail/scratch_context.hpp>  // release_shared_scratch
 
 #include <elements/support/theme.hpp>
+#include <elements/support/vector_types.hpp>
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 
 #include <algorithm>
 #include <mutex>
@@ -29,12 +32,19 @@ bool s_tvg_initialized = false;
 
 bool ensure_tvg_inited()
 {
+#if !ELEMENTS_USE_THORVG
+	return true;   // ThorVG 無しのビルド: 畳む物が無い
+#endif
 	if (s_tvg_initialized) return true;
 	auto threads = std::max<unsigned>(1, std::thread::hardware_concurrency() - 1);
+#if ELEMENTS_USE_THORVG
 	if (tvg::Initializer::init(threads) != tvg::Result::Success) {
 		em_logf("elements_modal: tvg::Initializer::init failed");
 		return false;
 	}
+#else
+	(void)threads;
+#endif
 	s_tvg_initialized = true;
 	return true;
 }
@@ -60,7 +70,9 @@ void shutdown()
 	// フォントマネージャを触って落ちる。
 	cycfi::elements::detail::release_shared_scratch();
 	if (s_tvg_initialized) {
+#if ELEMENTS_USE_THORVG
 		tvg::Initializer::term();
+#endif
 		s_tvg_initialized = false;
 	}
 }

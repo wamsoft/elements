@@ -11,7 +11,7 @@
 // 既定と同じ) を、単色で ARGB8888 (前乗算) のバッファへ合成する。
 // 切り抜きは軸に沿った矩形だけ (canvas のクリップがそれしか持たないため)。
 
-#include <thorvg.h>
+#include <elements/support/vector_types.hpp>
 #include <cstdint>
 #include <vector>
 
@@ -92,33 +92,35 @@ namespace cycfi::elements::detail
    class soft_raster
    {
    public:
-      // path (ThorVG の命令列) を matrix で device 座標へ移して塗る。
+      // path を matrix で device 座標へ移して塗る。
       // rgba は前乗算前の 8bit (a は global alpha 込み)。
-      void fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m,
-                std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
+      // even_odd = true なら偶奇規則 (重なりが偶数回の所は塗らない)、false なら非ゼロ規則。
+      void fill(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                vg::point const* pts, std::size_t npts, vg::matrix const& m,
+                std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a,
+                bool even_odd = false);
 
-      // 線形グラデーションで塗る
-      void fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m,
-                soft_gradient const& grad);
+      // グラデーションで塗る
+      void fill(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                vg::point const* pts, std::size_t npts, vg::matrix const& m,
+                soft_gradient const& grad, bool even_odd = false);
 
       // 太さ width (user 単位) の線。
-      void stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                  tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+      void stroke(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                  vg::point const* pts, std::size_t npts, vg::matrix const& m, float width,
                   std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
 
       // グラデーションの線
-      void stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
-                  tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+      void stroke(soft_target const& t, vg::path_command const* cmds, std::size_t ncmds,
+                  vg::point const* pts, std::size_t npts, vg::matrix const& m, float width,
                   soft_gradient const& grad);
 
    private:
       struct pt { float x, y; };
       struct subpath { std::vector<pt> p; bool closed = false; };
 
-      void flatten(tvg::PathCommand const* cmds, std::size_t ncmds,
-                   tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m);
+      void flatten(vg::path_command const* cmds, std::size_t ncmds,
+                   vg::point const* pts, std::size_t npts, vg::matrix const& m);
       void add_polygon(std::vector<pt> const& poly, bool force_ccw);
       bool stroke_contour(std::vector<pt> const& p, std::vector<pt> const& nrm, bool closed, float hw);
       void stroke_quads(std::vector<pt> const& p, std::vector<pt> const& nrm, bool closed, float hw);
@@ -129,6 +131,7 @@ namespace cycfi::elements::detail
       void accumulate_line(pt p0, pt p1);
       void accumulate_local(pt p0, pt p1);
 
+      bool _even_odd = false;                 // 塗る間だけ (線は常に非ゼロ)
       soft_gradient const* _grad = nullptr;   // 塗る間だけ指す (null = 単色)
       std::vector<subpath> _subs;
       std::vector<pt> _edges;       // 2 点ずつ (始点, 終点)

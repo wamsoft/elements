@@ -14,7 +14,10 @@
 #include <infra/filesystem.hpp>
 
 #include <elements/support/text_backend.hpp>
+#include <elements/support/vector_types.hpp>
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 
 #include <vector>
 #include <functional>
@@ -43,8 +46,10 @@ namespace cycfi { namespace elements
       static void       set_text_backend(std::shared_ptr<elements::text_backend> b);
       static std::shared_ptr<elements::text_backend> get_text_backend();
 
+#if ELEMENTS_USE_THORVG
       // Access to underlying ThorVG canvas (for advanced use)
       tvg::Canvas&      tvg_canvas() const;
+#endif
 
       // Restrict rasterization to the given device-pixel rectangle for the
       // whole canvas (ThorVG Canvas::viewport). Unlike clip(), this costs
@@ -91,7 +96,9 @@ namespace cycfi { namespace elements
       // add order). A text backend should use this instead of running its own
       // add/update/draw/sync/remove cycle: one ThorVG cycle per frame is far
       // cheaper than one per text run.
+#if ELEMENTS_USE_THORVG
       void              add_pending(tvg::Paint* paint);
+#endif
 
       // Counter bumped on every flush, of any canvas. A backend that keeps
       // paints alive across frames (a rasterized text-run cache) uses it to
@@ -102,10 +109,12 @@ namespace cycfi { namespace elements
       // never signal that the previous batch had been drawn.
       static std::uint64_t flush_generation() { return _flush_gen; }
 
+#if ELEMENTS_USE_THORVG
       tvg::Shape*       make_clip_shape() const;
+#endif
       struct canvas_state;
       canvas_state const& get_state() const;
-      static tvg::Matrix multiply(tvg::Matrix const& a, tvg::Matrix const& b);
+      static vg::matrix multiply(vg::matrix const& a, vg::matrix const& b);
 
       ///////////////////////////////////////////////////////////////////////////////////
       // Transforms
@@ -313,10 +322,10 @@ namespace cycfi { namespace elements
 
       struct clip_data
       {
-         std::vector<tvg::PathCommand> cmds;
-         std::vector<tvg::Point>       pts;
-         tvg::Matrix                   transform;
-         tvg::FillRule                 rule = tvg::FillRule::NonZero;
+         std::vector<vg::path_command> cmds;
+         std::vector<vg::point>       pts;
+         vg::matrix                   transform;
+         vg::fill_rule                 rule = vg::fill_rule::NonZero;
       };
 
       struct canvas_state
@@ -325,8 +334,8 @@ namespace cycfi { namespace elements
          style_variant      stroke_style_data{colors::black};
          float              line_width_val = 1.0f;
          int                align          = 0;
-         tvg::FillRule      fill_rule_val  = tvg::FillRule::NonZero;
-         tvg::Matrix        matrix;
+         vg::fill_rule      fill_rule_val  = vg::fill_rule::NonZero;
+         vg::matrix        matrix;
          std::shared_ptr<clip_data> clip;
 
          // Font state
@@ -358,44 +367,48 @@ namespace cycfi { namespace elements
       void              apply_fill_style();
       void              apply_stroke_style();
 
+#if ELEMENTS_USE_THORVG
       // Create a ThorVG Shape from current accumulated path
       tvg::Shape*       make_shape() const;
 
       // Apply current matrix to a paint
       void              apply_transform(tvg::Paint* paint) const;
+#endif
 
       // Matrix helpers (multiply is public, others are internal)
-      static tvg::Matrix invert(tvg::Matrix const& m);
-      static point       transform_point(tvg::Matrix const& m, point p);
-      static tvg::Matrix identity();
+      static vg::matrix invert(vg::matrix const& m);
+      static point       transform_point(vg::matrix const& m, point p);
+      static vg::matrix identity();
 
+#if ELEMENTS_USE_THORVG
       // Apply style to shape fill
       void              apply_fill_to_shape(tvg::Shape* shape) const;
       // Apply style to shape stroke
       void              apply_stroke_to_shape(tvg::Shape* shape) const;
 
-      // ThorVG canvas and buffer
+      // ThorVG canvas
       tvg::SwCanvas*                _tvg_canvas = nullptr;
+#endif
       uint32_t*                     _buffer;
       uint32_t                      _width;
       uint32_t                      _height;
       float                         _scale;
 
       // Path accumulation
-      std::vector<tvg::PathCommand> _path_cmds;
-      std::vector<tvg::Point>       _path_pts;
+      std::vector<vg::path_command> _path_cmds;
+      std::vector<vg::point>       _path_pts;
 
       // Current subpath start (for close_path)
-      tvg::Point                    _subpath_start = {0, 0};
-      tvg::Point                    _current_pt = {0, 0};
+      vg::point                    _subpath_start = {0, 0};
+      vg::point                    _current_pt = {0, 0};
 
       // State
       canvas_state                  _state;
       std::stack<canvas_state>      _state_stack;
 
       // Initial matrix (includes DPI scale)
-      tvg::Matrix                   _initial_matrix;
-      tvg::Matrix                   _inv_initial;
+      vg::matrix                   _initial_matrix;
+      vg::matrix                   _inv_initial;
 
       // Track whether shapes have been added since last flush
       bool                          _has_pending = false;

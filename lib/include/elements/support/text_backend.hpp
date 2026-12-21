@@ -7,6 +7,7 @@
 #define ELEMENTS_TEXT_BACKEND_HPP
 
 #include <elements/support/point.hpp>
+#include <elements/support/vector_types.hpp>
 #include <string_view>
 #include <memory>
 
@@ -57,7 +58,9 @@ namespace cycfi { namespace elements
    ////////////////////////////////////////////////////////////////////////////
    // Default (ThorVG) text backend — always available
    ////////////////////////////////////////////////////////////////////////////
+#if ELEMENTS_USE_THORVG
    std::shared_ptr<text_backend> create_tvg_text_backend();
+#endif
 }}
 
 #endif

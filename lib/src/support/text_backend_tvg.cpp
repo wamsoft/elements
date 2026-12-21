@@ -3,6 +3,7 @@
 
    Distributed under the MIT License [ https://opensource.org/licenses/MIT ]
 =============================================================================*/
+#include <elements/support/detail/tvg_convert.hpp>
 #include <elements/support/text_backend.hpp>
 #include <elements/support/canvas.hpp>
 #include <thorvg.h>
@@ -471,8 +472,8 @@ namespace cycfi { namespace elements
             text->opacity(clamp8(c->alpha * cnv.get_state().global_alpha));
          }
 
-         tvg::Matrix offset = {1, 0, p.x + dx, 0, 1, p.y + dy, 0, 0, 1};
-         text->transform(canvas::multiply(cnv.get_state().matrix, offset));
+         vg::matrix offset = {1, 0, p.x + dx, 0, 1, p.y + dy, 0, 0, 1};
+         text->transform(detail::to_tvg(canvas::multiply(cnv.get_state().matrix, offset)));
 
          if (auto* clip_shape = cnv.make_clip_shape())
             text->clip(clip_shape);
@@ -512,8 +513,8 @@ namespace cycfi { namespace elements
          }
          text->fill(0, 0, 0);
 
-         tvg::Matrix offset = {1, 0, p.x, 0, 1, p.y + dy, 0, 0, 1};
-         text->transform(canvas::multiply(cnv.get_state().matrix, offset));
+         vg::matrix offset = {1, 0, p.x, 0, 1, p.y + dy, 0, 0, 1};
+         text->transform(detail::to_tvg(canvas::multiply(cnv.get_state().matrix, offset)));
 
          if (auto* clip_shape = cnv.make_clip_shape())
             text->clip(clip_shape);

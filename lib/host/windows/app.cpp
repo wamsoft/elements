@@ -11,7 +11,10 @@
 #include <shlobj.h>
 #include <cstring>
 #include <ole2.h>
+#include <elements/support/vector_types.hpp>
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 
 #ifndef ELEMENTS_HOST_ONLY_WIN7
 #include <shellscalingapi.h>
@@ -30,7 +33,9 @@ namespace cycfi::elements
       OleInitialize(nullptr);
 
       // Initialize ThorVG rendering engine
+#if ELEMENTS_USE_THORVG
       tvg::Initializer::init(4);
+#endif
 
    }
 
@@ -41,7 +46,9 @@ namespace cycfi::elements
       // the font loaders, and their static destructors then touch the
       // already destroyed font manager at exit (an abort on macOS).
       detail::release_shared_scratch();
+#if ELEMENTS_USE_THORVG
       tvg::Initializer::term();
+#endif
    }
 
    void app::run()

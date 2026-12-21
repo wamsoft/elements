@@ -15,7 +15,9 @@
 #include <string>
 #include <vector>
 
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 
 namespace cycfi { namespace elements
 {
@@ -31,6 +33,7 @@ namespace cycfi { namespace elements
          return ext;
       }
 
+#if ELEMENTS_USE_THORVG
       // Build a tvg::Picture from in-memory image bytes. mimeType examples:
       // "png", "jpg", "svg". Returns nullptr on failure.
       tvg::Picture* load_picture_from_memory(
@@ -56,6 +59,8 @@ namespace cycfi { namespace elements
          tvg::Paint::rel(pic);
          return nullptr;
       }
+
+#endif
 
       // ThorVG の PREMULTIPLY と同じ式 (ThorVG 経路と画素を揃える)
       inline std::uint32_t premultiply(std::uint32_t c)
@@ -121,7 +126,11 @@ namespace cycfi { namespace elements
    bool vector_images_available()
    {
       auto const& r = vector_rasterizer_slot();
-      return !r || r->available();
+#if ELEMENTS_USE_THORVG
+      return !r || r->available();   // 描き手が無ければ ThorVG で読む
+#else
+      return r && r->available();
+#endif
    }
 
    void vector_image_oversample(float k)
@@ -219,6 +228,7 @@ namespace cycfi { namespace elements
          }
       }
 
+#if ELEMENTS_USE_THORVG
       if (auto* pic = load_picture_from_memory(bytes.data(), bytes.size(), mime, w, h))
       {
          _width = w;
@@ -226,6 +236,10 @@ namespace cycfi { namespace elements
          _picture = pic;
          return;
       }
+#else
+      if (is_vector_ext(mime))
+         throw failed_to_load_pixmap{"Vector image is not supported here: " + name};
+#endif
 
       // Both decoders failing does not only mean bad data: a large atlas needs
       // one contiguous RGBA buffer (tens of MB), and that allocation can fail on
@@ -265,6 +279,7 @@ namespace cycfi { namespace elements
 
    void pixmap::release_picture()
    {
+#if ELEMENTS_USE_THORVG
       if (_picture)
       {
          tvg::Paint::rel(_picture);
@@ -274,8 +289,10 @@ namespace cycfi { namespace elements
       _raw.reset();
       _own.reset();
       _px = nullptr;
+#endif
    }
 
+#if ELEMENTS_USE_THORVG
    tvg::Picture* pixmap::picture() const
    {
       if (!_picture && _px && _width > 0 && _height > 0)
@@ -290,6 +307,7 @@ namespace cycfi { namespace elements
       }
       return _picture;
    }
+#endif
 
    std::shared_ptr<void const> pixmap::pixel_owner() const
    {
@@ -306,6 +324,7 @@ namespace cycfi { namespace elements
       _height = h;
    }
 
+#if ELEMENTS_USE_THORVG
    void pixmap::set_picture(tvg::Picture* pic)
    {
       release_picture();
@@ -323,6 +342,7 @@ namespace cycfi { namespace elements
          _height = 0;
       }
    }
+#endif
 
    ////////////////////////////////////////////////////////////////////////////
    // pixmap_context implementation
@@ -340,6 +360,7 @@ namespace cycfi { namespace elements
       // Start from the existing content
       if (pm._px)
          std::copy(pm._px, pm._px + _buffer.size(), _buffer.begin());
+#if ELEMENTS_USE_THORVG
       else if (auto* pic = pm.picture())
       {
          if (auto* cv = canvas())
@@ -354,8 +375,10 @@ namespace cycfi { namespace elements
             }
          }
       }
+#endif
    }
 
+#if ELEMENTS_USE_THORVG
    tvg::SwCanvas* pixmap_context::canvas() const
    {
       if (!_canvas && !_buffer.empty())
@@ -367,23 +390,30 @@ namespace cycfi { namespace elements
       }
       return _canvas;
    }
+#endif
 
    pixmap_context::~pixmap_context()
    {
       flush();
+#if ELEMENTS_USE_THORVG
       if (_canvas)
          delete _canvas;
+#endif
    }
 
    pixmap_context::pixmap_context(pixmap_context&& rhs) noexcept
     : _target(rhs._target)
     , _buffer(std::move(rhs._buffer))
+#if ELEMENTS_USE_THORVG
     , _canvas(rhs._canvas)
+#endif
     , _width(rhs._width)
     , _height(rhs._height)
    {
       rhs._target = nullptr;
+#if ELEMENTS_USE_THORVG
       rhs._canvas = nullptr;
+#endif
       rhs._width = 0;
       rhs._height = 0;
    }
@@ -393,17 +423,19 @@ namespace cycfi { namespace elements
       if (this != &rhs)
       {
          flush();
+#if ELEMENTS_USE_THORVG
          if (_canvas)
             delete _canvas;
+         _canvas = rhs._canvas;
+         rhs._canvas = nullptr;
+#endif
 
          _target = rhs._target;
          _buffer = std::move(rhs._buffer);
-         _canvas = rhs._canvas;
          _width = rhs._width;
          _height = rhs._height;
 
          rhs._target = nullptr;
-         rhs._canvas = nullptr;
          rhs._width = 0;
          rhs._height = 0;
       }
@@ -415,6 +447,7 @@ namespace cycfi { namespace elements
       if (!_target || _buffer.empty())
          return;
 
+#if ELEMENTS_USE_THORVG
       // Finalize any pending drawing made through canvas()
       if (_canvas)
       {
@@ -422,6 +455,7 @@ namespace cycfi { namespace elements
          _canvas->draw(false);
          _canvas->sync();
       }
+#endif
 
       _target->set_pixels(std::vector<uint32_t>(_buffer), _width, _height);
 

@@ -10,7 +10,10 @@
 #include <infra/assert.hpp>
 #include <infra/filesystem.hpp>
 
+#include <elements/support/vector_types.hpp>
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 
 
 #include <atomic>
@@ -358,12 +361,16 @@ namespace cycfi { namespace elements
          auto name = get_font_backend()->family_name(backend_key);
          if (!name.empty())
             return name;
+#if ELEMENTS_USE_THORVG
          tvg::TextInfo tinfo{};
          if (tvg::Text::info(thorvg_key.c_str(), tinfo) == tvg::Result::Success
              && tinfo.family && *tinfo.family)
          {
             return tinfo.family;
          }
+#else
+         (void)thorvg_key;
+#endif
          return {};
       }
 
@@ -406,8 +413,9 @@ namespace cycfi { namespace elements
       font_constants::slant_enum        slant,
       font_constants::stretch_enum      stretch)
    {
-#ifdef ELEMENTS_TVG_GW
-      // gw ローダビルド: `file` はホストキー。バイトをここで読まず、ThorVG の
+#ifdef ELEMENTS_HOST_FONT_KEYS
+      // ホストのフォントをキーで引くビルド (ThorVG の gw ローダ、または ThorVG 無しで
+      // ホストが font_backend を持つとき): `file` はホストキー。バイトをここで読まず、ThorVG の
       // path 版 Text::load (gw ローダがブリッジ openFaceByKey でホストの共有
       // バッファから開く) と glyph backend にキーをそのまま渡す (ゼロコピー)。
       // 計測側 (glyph_layout_gw) を先に開き、fvar の有無 (可変フォントか) を
@@ -428,8 +436,10 @@ namespace cycfi { namespace elements
          bump_font_generation();
       }
 
+#if ELEMENTS_USE_THORVG
       if (tvg::Text::load(file.c_str()) != tvg::Result::Success)
          return {};
+#endif
 
       auto thorvg_name = stem_from_path(file);
       auto embedded = query_embedded_family(thorvg_name, file);
@@ -465,12 +475,14 @@ namespace cycfi { namespace elements
       // by stripping the directory and extension from canvas state's
       // font_file, so register the same stem here.
       auto thorvg_name = stem_from_path(file);
+#if ELEMENTS_USE_THORVG
       tvg::Text::load(
          thorvg_name.c_str(),
          reinterpret_cast<const char*>(bytes.data()),
          static_cast<uint32_t>(bytes.size()),
          "ttf",
          /*copy=*/true);
+#endif
 
       // FreeType side uses the original file string as the cache key, to
       // match glyph_layout_ft.cpp's get_face(f.file()) lookup.
@@ -490,7 +502,7 @@ namespace cycfi { namespace elements
          add_family_alias(thorvg_name, file, weight, slant, stretch, variable);
 
       return embedded;
-#endif // ELEMENTS_TVG_GW
+#endif // ELEMENTS_HOST_FONT_KEYS
    }
 
    ////////////////////////////////////////////////////////////////////////////
@@ -532,12 +544,14 @@ namespace cycfi { namespace elements
       // glyphs would not render even though FreeType layout (keyed by the raw
       // file() == key) still positions text.
       auto thorvg_name = stem_from_path(key);
+#if ELEMENTS_USE_THORVG
       tvg::Text::load(
          thorvg_name.c_str(),
          reinterpret_cast<const char*>(data),
          static_cast<uint32_t>(size),
          "ttf",
          /*copy=*/true);
+#endif
 
       // Register with the active font backend (FreeType etc.). The backend
       // takes its own copy of the buffer. FreeType side uses the raw `key` as
@@ -738,7 +752,7 @@ namespace cycfi { namespace elements
       auto m = match_ex(descr);
       if (m.entry)
       {
-#ifndef ELEMENTS_TVG_GW
+#ifndef ELEMENTS_HOST_FONT_KEYS
          // 無指定軸の既定 (FT ビルド): set_default_variations の登録軸 →
          // それでも wght が無ければ wght=400 (CSS の font-weight 既定に合わせ、
          // fvar 既定が Regular でない VF (Noto VF=Thin 等) も無指定で Regular
@@ -998,7 +1012,7 @@ namespace cycfi { namespace elements
    void set_default_variations(std::string const& family,
                                std::string const& axes)
    {
-#ifdef ELEMENTS_TVG_GW
+#ifdef ELEMENTS_HOST_FONT_KEYS
       // gw ビルドは既定軸も正規化もホスト (エンジン) 側で管理する。
       (void)family; (void)axes;
 #else

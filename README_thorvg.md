@@ -40,6 +40,8 @@ A host that owns a font engine can replace both with `set_font_backend()` / `set
 
 Vector images (SVG) work the same way: without a host hook, `pixmap` loads them with ThorVG. A host that installs a `vector_image_rasterizer` (`set_vector_image_rasterizer()`, `pixmap.hpp`) gets every vector image turned into pixels once at load time (at `vector_image_oversample()` times the natural size, default 2), and ThorVG is no longer used for them; if the rasterizer cannot draw the image, the load fails. `vector_images_available()` tells whether vector images can be loaded at all, and the JSON `pad_icon` falls back to its font version when they cannot (unless `use_font` is given). Raster images (PNG / JPG) are always decoded into the pixmap's own premultiplied pixels with stb_image.
 
+The library can also be built without ThorVG (`-DELEMENTS_USE_THORVG=OFF`). Shapes and images are then drawn only by the built-in CPU rasterizer (`soft_raster`), and the host supplies text rendering, glyph layout and fonts through the backend interfaces above (`canvas::set_text_backend`, `set_glyph_layout_backend`, `set_font_backend`). The canvas API uses its own types (`vector_types.hpp`) rather than ThorVG's, and the ThorVG-only members (`tvg_canvas()`, `add_pending()`, `make_clip_shape()`, `pixmap::picture()`) exist only in ThorVG builds.
+
 ### Multilingual Text (ThorVG FT Loader)
 
 ThorVG is built with the fork's **FreeType + HarfBuzz text loader** (`TVG_LOADER_FT=ON`) instead of the built-in minimal TTF reader (`TVG_LOADER_TTF=OFF`). This adds:

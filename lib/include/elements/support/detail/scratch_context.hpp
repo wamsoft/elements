@@ -6,7 +6,10 @@
 #if !defined(ELEMENTS_DETAIL_SCRATCH_CONTEXT_SEPTEMBER_26_2016)
 #define ELEMENTS_DETAIL_SCRATCH_CONTEXT_SEPTEMBER_26_2016
 
+#include <elements/support/vector_types.hpp>
+#if ELEMENTS_USE_THORVG
 #include <thorvg.h>
+#endif
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -22,23 +25,31 @@ namespace cycfi { namespace elements { namespace detail
       scratch_context()
        : _buffer(4 * 4, 0)  // 4x4 pixel buffer (minimal)
       {
+#if ELEMENTS_USE_THORVG
          _canvas = tvg::SwCanvas::gen();
          _canvas->target(_buffer.data(), 4, 4, 4, tvg::ColorSpace::ARGB8888);
+#endif
       }
 
       ~scratch_context()
       {
+#if ELEMENTS_USE_THORVG
          delete _canvas;
+#endif
       }
 
+#if ELEMENTS_USE_THORVG
       tvg::SwCanvas* canvas() const { return _canvas; }
+#endif
       uint32_t*      buffer()       { return _buffer.data(); }
 
    private:
 
       scratch_context(scratch_context const&) = delete;
 
+#if ELEMENTS_USE_THORVG
       tvg::SwCanvas*          _canvas;
+#endif
       std::vector<uint32_t>   _buffer;
    };
    // 測定用 scratch canvas は関数内 static だとプロセス終了まで生き残り、

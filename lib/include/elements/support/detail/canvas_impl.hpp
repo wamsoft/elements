@@ -15,10 +15,12 @@ namespace cycfi { namespace elements
    ////////////////////////////////////////////////////////////////////////////
    // Inlines
    ////////////////////////////////////////////////////////////////////////////
+#if ELEMENTS_USE_THORVG
    inline tvg::Canvas& canvas::tvg_canvas() const
    {
       return *_tvg_canvas;
    }
+#endif
 
    inline void canvas::circle(struct circle c)
    {

@@ -13,8 +13,11 @@
 #include <elements/support/point.hpp>
 #include <infra/filesystem.hpp>
 #include <stdexcept>
+#include <elements/support/vector_types.hpp>
 
+#if ELEMENTS_USE_THORVG
 namespace tvg { struct Picture; struct SwCanvas; }
+#endif
 
 namespace cycfi { namespace elements
 {
@@ -60,14 +63,16 @@ namespace cycfi { namespace elements
       friend class canvas;
       friend class pixmap_context;
 
+#if ELEMENTS_USE_THORVG
       // The ThorVG picture for the ThorVG drawing path. Raster pixmaps create it
       // lazily over pixels() (no copy); vector pixmaps (SVG) hold one from load.
       tvg::Picture*     picture() const;
-      void              release_picture();
       void              set_picture(tvg::Picture* pic);
+      mutable tvg::Picture* _picture = nullptr;
+#endif
+      void              release_picture();
       void              set_pixels(std::vector<std::uint32_t>&& px, int w, int h);
 
-      mutable tvg::Picture* _picture = nullptr;
       // Pixels: owned (_own) or host-provided premultiplied ones (_raw).
       std::shared_ptr<std::vector<std::uint32_t>> _own;
       std::shared_ptr<raw_image const> _raw;
@@ -131,8 +136,10 @@ namespace cycfi { namespace elements
 
       pixmap_context&   operator=(pixmap_context&& rhs) noexcept;
 
+#if ELEMENTS_USE_THORVG
       // ThorVG canvas over buffer(), created on first use
       tvg::SwCanvas*    canvas() const;
+#endif
       uint32_t*         buffer() const { return const_cast<uint32_t*>(_buffer.data()); }
       int               width() const  { return _width; }
       int               height() const { return _height; }
@@ -145,7 +152,9 @@ namespace cycfi { namespace elements
 
       pixmap*              _target = nullptr;
       std::vector<uint32_t> _buffer;
+#if ELEMENTS_USE_THORVG
       mutable tvg::SwCanvas* _canvas = nullptr;
+#endif
       int                  _width = 0;
       int                  _height = 0;
    };
@@ -154,15 +163,20 @@ namespace cycfi { namespace elements
    // Inlines
    ////////////////////////////////////////////////////////////////////////////
    inline pixmap::pixmap(pixmap&& rhs)
-    : _picture(rhs._picture)
-    , _own(std::move(rhs._own))
+    :
+#if ELEMENTS_USE_THORVG
+      _picture(rhs._picture),
+#endif
+      _own(std::move(rhs._own))
     , _raw(std::move(rhs._raw))
     , _px(rhs._px)
     , _width(rhs._width)
     , _height(rhs._height)
     , _scale(rhs._scale)
    {
+#if ELEMENTS_USE_THORVG
       rhs._picture = nullptr;
+#endif
       rhs._px = nullptr;
       rhs._width = 0;
       rhs._height = 0;
@@ -173,14 +187,18 @@ namespace cycfi { namespace elements
       if (this != &rhs)
       {
          release_picture();
+#if ELEMENTS_USE_THORVG
          _picture = rhs._picture;
+#endif
          _own = std::move(rhs._own);
          _raw = std::move(rhs._raw);
          _px = rhs._px;
          _width = rhs._width;
          _height = rhs._height;
          _scale = rhs._scale;
+#if ELEMENTS_USE_THORVG
          rhs._picture = nullptr;
+#endif
          rhs._px = nullptr;
          rhs._width = 0;
          rhs._height = 0;
