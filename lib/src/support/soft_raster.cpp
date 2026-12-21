@@ -19,6 +19,10 @@ namespace cycfi::elements::detail
    namespace
    {
       inline float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+      // 0 以上の値の floor / ceil (std::floor / ceil は SSE2 既定の x64 だと関数呼び出しになる)
+      inline int floor_pos(float v) { return int(v); }
+      inline int ceil_pos(float v) { const int i = int(v); return i + (float(i) < v); }
+      inline float len2d(float dx, float dy) { return std::sqrt(dx * dx + dy * dy); }   // std::hypot は遅い
    }
 
    ////////////////////////////////////////////////////////////////////////////
@@ -265,8 +269,8 @@ namespace cycfi::elements::detail
                pt p0 = cur, p1 = xf(pts[pi]), p2 = xf(pts[pi + 1]), p3 = xf(pts[pi + 2]);
                pi += 3;
                // 分割数は制御点の折れ線の長さから (おおよそ 2px ごと)
-               float len = std::hypot(p1.x - p0.x, p1.y - p0.y) + std::hypot(p2.x - p1.x, p2.y - p1.y)
-                         + std::hypot(p3.x - p2.x, p3.y - p2.y);
+               float len = len2d(p1.x - p0.x, p1.y - p0.y) + len2d(p2.x - p1.x, p2.y - p1.y)
+                         + len2d(p3.x - p2.x, p3.y - p2.y);
                int n = std::clamp(int(std::ceil(len / 2.0f)), 2, 64);
                for (int k = 1; k <= n; ++k)
                {
@@ -335,22 +339,25 @@ namespace cycfi::elements::detail
       const float dxdy = (p1.x - p0.x) / (p1.y - p0.y);
       float x = p0.x;
       float y0 = p0.y;
-      if (y0 < 0) { x -= y0 * dxdy; y0 = 0; }
+      if (y0 < 0) { x = clampf(x - y0 * dxdy, 0.0f, float(_rw)); y0 = 0; }
       const float y1 = std::min(p1.y, float(_rh));
       if (y0 >= y1) return;
-      for (int y = int(y0); y < int(std::ceil(y1)); ++y)
+      const int ylast = ceil_pos(y1);
+      for (int y = int(y0); y < ylast; ++y)
       {
          float* row = _acc.data() + std::size_t(y) * W;
          int& rmin = _rmin[y];
          int& rmax = _rmax[y];
          const float dy = std::min(float(y + 1), y1) - std::max(float(y), y0);
-         const float xnext = x + dxdy * dy;
+         // 端点は [0, _rw] に詰めてあるが、たどる途中の誤差でわずかにはみ出すことがある
+         // (-1 列目や _rw + 2 列目に書くと、積算と印の配列の外になる)
+         const float xnext = clampf(x + dxdy * dy, 0.0f, float(_rw));
          const float d = dy * dir;
          const float x0 = std::min(x, xnext), x1 = std::max(x, xnext);
-         const float x0floor = std::floor(x0);
-         const int x0i = int(x0floor);
-         const float x1ceil = std::ceil(x1);
-         const int x1i = int(x1ceil);
+         const int x0i = floor_pos(x0);   // x は [0, _rw] に詰めてある
+         const float x0floor = float(x0i);
+         const int x1i = ceil_pos(x1);
+         const float x1ceil = float(x1i);
          if (x0i < rmin) rmin = x0i;
          const int xlast = std::max(x1i, x0i + 1);
          if (xlast > rmax) rmax = xlast;
@@ -540,6 +547,139 @@ namespace cycfi::elements::detail
       _grad = nullptr;
    }
 
+   ////////////////////////////////////////////////////////////////////////////
+   // 線: 左右の縁を 1 本ずつの輪郭にして塗る (辺の数が少なくて速い)。
+   // 外側の角は面取り (ThorVG の既定と同じ)、内側の角は縁どうしの交点で結ぶ。
+   // 交点が前後の線分からはみ出す (線分が太さに比べて短い・折り返しが急) ときは
+   // false を返し、線分ごとの四角形の和集合 (stroke_quads) で描く
+   ////////////////////////////////////////////////////////////////////////////
+   bool soft_raster::stroke_contour(std::vector<pt> const& p, std::vector<pt> const& nrm, bool closed, float hw)
+   {
+      const std::size_t n = p.size();
+      const std::size_t nseg = nrm.size();
+      const float hw2 = hw * hw;
+      _cl.clear();
+      _cr.clear();
+      auto seg_len = [&](std::size_t i) {
+         pt const& a = p[i];
+         pt const& b = p[(i + 1) % n];
+         return len2d(b.x - a.x, b.y - a.y);
+      };
+      // 頂点 i の角 (入る線分 i0、出る線分 i1)
+      auto join = [&](std::size_t i, std::size_t i0, std::size_t i1) -> bool {
+         pt const& v = p[i];
+         pt const& n0 = nrm[i0];
+         pt const& n1 = nrm[i1];
+         const float c = (n0.x * n1.x + n0.y * n1.y) / hw2;   // 曲がる角度の cos
+         if (c >= 0.99995f)
+         {
+            // ほぼまっすぐ: 両側とも 1 点
+            const float k = 1.0f / (1.0f + c);
+            const pt m{(n0.x + n1.x) * k, (n0.y + n1.y) * k};
+            _cl.push_back({v.x + m.x, v.y + m.y});
+            _cr.push_back({v.x - m.x, v.y - m.y});
+            return true;
+         }
+         if (c <= -0.9f)
+            return false;   // ほぼ折り返し
+         // 内側の交点までの線分方向の長さ (hw * tan(θ/2)) が前後の線分に収まること
+         const float t = hw * std::sqrt((1.0f - c) / (1.0f + c));
+         if (t > seg_len(i0) || t > seg_len(i1))
+            return false;
+         const float k = 1.0f / (1.0f + c);
+         const pt m{(n0.x + n1.x) * k, (n0.y + n1.y) * k};   // 交点へのずれ
+         const float cross = n0.x * n1.y - n0.y * n1.x;     // 正なら + 側が内側
+         if (cross > 0)
+         {
+            _cl.push_back({v.x + m.x, v.y + m.y});
+            _cr.push_back({v.x - n0.x, v.y - n0.y});
+            _cr.push_back({v.x - n1.x, v.y - n1.y});
+         }
+         else
+         {
+            _cl.push_back({v.x + n0.x, v.y + n0.y});
+            _cl.push_back({v.x + n1.x, v.y + n1.y});
+            _cr.push_back({v.x - m.x, v.y - m.y});
+         }
+         return true;
+      };
+      if (closed)
+      {
+         for (std::size_t i = 0; i < n; ++i)
+            if (!join(i, (i + nseg - 1) % nseg, i))
+               return false;
+         // 左の縁と、逆向きにした右の縁を別々の多角形に (間の帯が塗られる)
+         std::reverse(_cr.begin(), _cr.end());
+         add_polygon(_cl, false);
+         add_polygon(_cr, false);
+         return true;
+      }
+      // 開いた線: 四角の線端 (端の線分を半分の太さだけ延ばす)
+      auto ext = [&](std::size_t si) {
+         pt const& a = p[si];
+         pt const& b = p[si + 1];
+         const float l = len2d(b.x - a.x, b.y - a.y);
+         return pt{(b.x - a.x) / l * hw, (b.y - a.y) / l * hw};
+      };
+      const pt e0 = ext(0), e1 = ext(nseg - 1);
+      const pt s0{p[0].x - e0.x, p[0].y - e0.y};
+      const pt s1{p[n - 1].x + e1.x, p[n - 1].y + e1.y};
+      _cl.push_back({s0.x + nrm[0].x, s0.y + nrm[0].y});
+      _cr.push_back({s0.x - nrm[0].x, s0.y - nrm[0].y});
+      for (std::size_t i = 1; i + 1 < n; ++i)
+         if (!join(i, i - 1, i))
+            return false;
+      _cl.push_back({s1.x + nrm[nseg - 1].x, s1.y + nrm[nseg - 1].y});
+      _cr.push_back({s1.x - nrm[nseg - 1].x, s1.y - nrm[nseg - 1].y});
+      // 左の縁を進み、右の縁を戻る 1 つの多角形
+      for (auto it = _cr.rbegin(); it != _cr.rend(); ++it)
+         _cl.push_back(*it);
+      add_polygon(_cl, false);
+      return true;
+   }
+
+   // 線分ごとの四角形 + 面取りの角の三角形の和集合 (どんな形でも正しいが辺が多い)
+   void soft_raster::stroke_quads(std::vector<pt> const& p, std::vector<pt> const& nrm, bool closed, float hw)
+   {
+      const std::size_t n = p.size();
+      const std::size_t nseg = nrm.size();
+      std::vector<pt> quad(4), tri(3);
+      for (std::size_t i = 0; i < nseg; ++i)
+      {
+         pt a0 = p[i], a1 = p[(i + 1) % n];
+         if (!closed)
+         {
+            // 四角の線端: 端の線分を半分の太さだけ延ばす
+            float dx = a1.x - a0.x, dy = a1.y - a0.y, l = len2d(dx, dy);
+            float ex = dx / l * hw, ey = dy / l * hw;
+            if (i == 0) { a0.x -= ex; a0.y -= ey; }
+            if (i == nseg - 1) { a1.x += ex; a1.y += ey; }
+         }
+         pt const& nv = nrm[i];
+         quad[0] = { a0.x + nv.x, a0.y + nv.y };
+         quad[1] = { a1.x + nv.x, a1.y + nv.y };
+         quad[2] = { a1.x - nv.x, a1.y - nv.y };
+         quad[3] = { a0.x - nv.x, a0.y - nv.y };
+         add_polygon(quad, true);
+      }
+      // 面取りの角: 頂点で前後の線分の外側をつなぐ三角形
+      const std::size_t first = closed ? 0 : 1;
+      const std::size_t last = closed ? n : n - 1;
+      for (std::size_t i = first; i < last; ++i)
+      {
+         pt const& v = p[i];
+         pt const& n0 = nrm[(i + nseg - 1) % nseg];
+         pt const& n1 = nrm[i % nseg];
+         for (float sgn : {1.0f, -1.0f})
+         {
+            tri[0] = v;
+            tri[1] = { v.x + sgn * n0.x, v.y + sgn * n0.y };
+            tri[2] = { v.x + sgn * n1.x, v.y + sgn * n1.y };
+            add_polygon(tri, true);
+         }
+      }
+   }
+
    void soft_raster::stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
                             tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
                             std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a)
@@ -551,11 +691,11 @@ namespace cycfi::elements::detail
       const float scale = std::sqrt(std::fabs(m.e11 * m.e22 - m.e12 * m.e21));
       const float hw = 0.5f * width * scale;
       if (hw <= 0) return;
-      std::vector<pt> quad(4), tri(3);
       for (auto& s : _subs)
       {
          // 同じ点の連続を落とす
-         std::vector<pt> p;
+         auto& p = _sp;
+         p.clear();
          for (auto const& q : s.p)
             if (p.empty() || std::fabs(q.x - p.back().x) > 1e-4f || std::fabs(q.y - p.back().y) > 1e-4f)
                p.push_back(q);
@@ -564,48 +704,24 @@ namespace cycfi::elements::detail
             p.pop_back();
          const std::size_t n = p.size();
          if (n < 2) continue;
-         const std::size_t nseg = s.closed ? n : n - 1;
-         std::vector<pt> nrm(nseg);
+         const bool closed = s.closed && n > 2;
+         const std::size_t nseg = closed ? n : n - 1;
+         auto& nrm = _nrm;
+         nrm.resize(nseg);
          for (std::size_t i = 0; i < nseg; ++i)
          {
             pt const& a0 = p[i];
             pt const& a1 = p[(i + 1) % n];
-            float dx = a1.x - a0.x, dy = a1.y - a0.y, l = std::hypot(dx, dy);
+            float dx = a1.x - a0.x, dy = a1.y - a0.y, l = len2d(dx, dy);
             nrm[i] = { -dy / l * hw, dx / l * hw };
          }
-         for (std::size_t i = 0; i < nseg; ++i)
+         const std::size_t mark = _edges.size();
+         const float bx0 = _bx0, by0 = _by0, bx1 = _bx1, by1 = _by1;
+         if (!stroke_contour(p, nrm, closed, hw))
          {
-            pt a0 = p[i], a1 = p[(i + 1) % n];
-            if (!s.closed)
-            {
-               // 四角の線端: 端の線分を半分の太さだけ延ばす
-               float dx = a1.x - a0.x, dy = a1.y - a0.y, l = std::hypot(dx, dy);
-               float ex = dx / l * hw, ey = dy / l * hw;
-               if (i == 0) { a0.x -= ex; a0.y -= ey; }
-               if (i == nseg - 1) { a1.x += ex; a1.y += ey; }
-            }
-            pt const& nv = nrm[i];
-            quad[0] = { a0.x + nv.x, a0.y + nv.y };
-            quad[1] = { a1.x + nv.x, a1.y + nv.y };
-            quad[2] = { a1.x - nv.x, a1.y - nv.y };
-            quad[3] = { a0.x - nv.x, a0.y - nv.y };
-            add_polygon(quad, true);
-         }
-         // 面取りの角: 頂点で前後の線分の外側をつなぐ三角形
-         const std::size_t first = s.closed ? 0 : 1;
-         const std::size_t last = s.closed ? n : n - 1;
-         for (std::size_t i = first; i < last; ++i)
-         {
-            pt const& v = p[i];
-            pt const& n0 = nrm[(i + nseg - 1) % nseg];
-            pt const& n1 = nrm[i % nseg];
-            for (float sgn : {1.0f, -1.0f})
-            {
-               tri[0] = v;
-               tri[1] = { v.x + sgn * n0.x, v.y + sgn * n0.y };
-               tri[2] = { v.x + sgn * n1.x, v.y + sgn * n1.y };
-               add_polygon(tri, true);
-            }
+            _edges.resize(mark);   // 途中まで積んだ輪郭を捨てて四角形で
+            _bx0 = bx0; _by0 = by0; _bx1 = bx1; _by1 = by1;
+            stroke_quads(p, nrm, closed, hw);
          }
       }
       render(t, r, g, b, a);

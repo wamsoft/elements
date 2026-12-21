@@ -414,8 +414,29 @@ namespace cycfi { namespace elements
          // 色表: 止めの間を straight の RGBA で補間し、不透明度を掛けて前乗算 (端は延長)
          auto const& stops = gd->stops;
          const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
+         // 同じ止めと不透明度なら前回の色表をそのまま使う (UI では同じグラデーションを繰り返し塗る)
+         static std::vector<float> lut_key;
+         std::size_t key_n = 0;
+         auto key_put = [&](float v) {
+            if (key_n < lut_key.size() && lut_key[key_n] == v) { ++key_n; return true; }
+            if (key_n < lut_key.size()) lut_key.resize(key_n);
+            lut_key.push_back(v);
+            ++key_n;
+            return false;
+         };
+         bool same = key_put(ga);
+         for (auto const& st : stops)
+         {
+            same &= key_put(st.offset);
+            same &= key_put(st.color.red);
+            same &= key_put(st.color.green);
+            same &= key_put(st.color.blue);
+            same &= key_put(st.color.alpha);
+         }
+         same &= key_n == lut_key.size();
+         lut_key.resize(key_n);
          std::size_t si = 0;
-         for (int i = 0; i < 256; ++i)
+         for (int i = 0; !same && i < 256; ++i)
          {
             const float tv = float(i) / 255.0f;
             while (si + 1 < stops.size() && stops[si + 1].offset <= tv) ++si;

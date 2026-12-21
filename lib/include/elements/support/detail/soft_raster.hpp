@@ -71,6 +71,8 @@ namespace cycfi::elements::detail
       void flatten(tvg::PathCommand const* cmds, std::size_t ncmds,
                    tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m);
       void add_polygon(std::vector<pt> const& poly, bool force_ccw);
+      bool stroke_contour(std::vector<pt> const& p, std::vector<pt> const& nrm, bool closed, float hw);
+      void stroke_quads(std::vector<pt> const& p, std::vector<pt> const& nrm, bool closed, float hw);
       bool fill_axis_rect(soft_target const& t, std::uint8_t r, std::uint8_t g, std::uint8_t b,
                           std::uint8_t a);
       void render(soft_target const& t, std::uint8_t r, std::uint8_t g, std::uint8_t b,
@@ -80,6 +82,7 @@ namespace cycfi::elements::detail
       soft_gradient const* _grad = nullptr;   // 塗る間だけ指す (null = 単色)
       std::vector<subpath> _subs;
       std::vector<pt> _edges;       // 2 点ずつ (始点, 終点)
+      std::vector<pt> _sp, _nrm, _cl, _cr;   // 線の作業用 (使い回す)
       std::vector<float> _acc;
       std::vector<int> _rmin, _rmax;          // 行ごとの積算の範囲
       std::vector<std::uint64_t> _mask;       // 積算を書いた列の印 (行ごとに _mw 語)
