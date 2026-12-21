@@ -38,6 +38,8 @@ Text shaping and font metrics go through the `glyph_layout_backend` and `font_ba
 
 A host that owns a font engine can replace both with `set_font_backend()` / `set_glyph_layout_backend()` before the first font is registered. `font_backend::family_name()` lets such a backend report a font's embedded family name; `register_font` uses it for the family alias and asks ThorVG (`tvg::Text::info`) only when it returns empty. Together with a `text_backend` whose `measure_text` / `measure_font` come from the same engine, measuring and layout then no longer depend on ThorVG (ThorVG is still used for whatever the text backend hands back to it).
 
+Vector images (SVG) work the same way: without a host hook, `pixmap` loads them with ThorVG. A host that installs a `vector_image_rasterizer` (`set_vector_image_rasterizer()`, `pixmap.hpp`) gets every vector image turned into pixels once at load time (at `vector_image_oversample()` times the natural size, default 2), and ThorVG is no longer used for them; if the rasterizer cannot draw the image, the load fails. `vector_images_available()` tells whether vector images can be loaded at all, and the JSON `pad_icon` falls back to its font version when they cannot (unless `use_font` is given). Raster images (PNG / JPG) are always decoded into the pixmap's own premultiplied pixels with stb_image.
+
 ### Multilingual Text (ThorVG FT Loader)
 
 ThorVG is built with the fork's **FreeType + HarfBuzz text loader** (`TVG_LOADER_FT=ON`) instead of the built-in minimal TTF reader (`TVG_LOADER_TTF=OFF`). This adds:

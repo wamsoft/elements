@@ -94,6 +94,47 @@ namespace cycfi { namespace elements
       }
    }
 
+   namespace
+   {
+      std::shared_ptr<vector_image_rasterizer>& vector_rasterizer_slot()
+      {
+         static std::shared_ptr<vector_image_rasterizer> r;
+         return r;
+      }
+      float& vector_oversample_slot()
+      {
+         static float k = 2.0f;
+         return k;
+      }
+   }
+
+   void set_vector_image_rasterizer(std::shared_ptr<vector_image_rasterizer> r)
+   {
+      vector_rasterizer_slot() = std::move(r);
+   }
+
+   std::shared_ptr<vector_image_rasterizer> get_vector_image_rasterizer()
+   {
+      return vector_rasterizer_slot();
+   }
+
+   bool vector_images_available()
+   {
+      auto const& r = vector_rasterizer_slot();
+      return !r || r->available();
+   }
+
+   void vector_image_oversample(float k)
+   {
+      if (k > 0.0f)
+         vector_oversample_slot() = k;
+   }
+
+   float vector_image_oversample()
+   {
+      return vector_oversample_slot();
+   }
+
    pixmap::pixmap(point size, float scale_)
     : _width(int(size.x))
     , _height(int(size.y))
@@ -149,7 +190,26 @@ namespace cycfi { namespace elements
       // renderer involved); vector images (and raster formats stb_image does
       // not know) stay as a ThorVG picture.
       int w = 0, h = 0;
-      if (!is_vector_ext(mime))
+      if (is_vector_ext(mime))
+      {
+         if (auto r = vector_rasterizer_slot())
+         {
+            // The host draws vector images: once, at the oversampled size.
+            // logical size = pixels * _scale = natural size * scale_
+            const float k = vector_oversample_slot();
+            std::vector<std::uint32_t> px;
+            float nw = 0, nh = 0;
+            if (!r->available() ||
+                !r->rasterize(bytes.data(), bytes.size(), mime, k, px, w, h, nw, nh) ||
+                w <= 0 || h <= 0 || px.size() < std::size_t(w) * std::size_t(h))
+               throw failed_to_load_pixmap{"Vector image is not supported here: " + name};
+            set_pixels(std::move(px), w, h);
+            // keep the logical size exactly natural * scale_ despite rounding up
+            _scale = nw > 0 ? scale_ * nw / float(w) : scale_ / k;
+            return;
+         }
+      }
+      else
       {
          std::vector<std::uint32_t> px;
          if (decode_via_stbi(bytes.data(), bytes.size(), px, w, h))

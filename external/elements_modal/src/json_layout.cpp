@@ -5782,9 +5782,12 @@ element_ptr LayoutBuilder::build_slider_with_range(const picojson::object& o)
 //   { "type": "pad_icon", "name": "face_south", "height": 48 }
 //   { "type": "pad_icon", "name": "a",          "use_font": true, "size": 1.5 }
 //
-// SVG 版 (デフォルト): tvg::Picture で SVG を描画。 height は logical 高さ。
+// SVG 版: SVG を描画。 height は logical 高さ。
 // font 版 (use_font: true): Kenney font + codepoint で label として出す。
 //   size は label の relative_font_size。
+// 既定 (use_font 省略) は、 SVG を描けるなら SVG 版、 描けない (ホストが SVG の
+// 描き手を持たない) なら font 版。 font 版に切り替えたときの大きさは height
+// (省略時 48) を文字の大きさに使う ("size" / "size_scale" があればそちら)。
 // theme は global state (parse_top_level で top-level "pad_theme" を見て
 // 切り替え済み)。 名前 / theme で解決できなければ pad_icon::draw が灰色
 // プレースホルダを出すか、 use_font 時は空 label。
@@ -5808,7 +5811,10 @@ element_ptr LayoutBuilder::build_pad_icon(const picojson::object& o)
 		return nullptr;
 	}
 	bool use_font = false;
-	bool_field(get_field(o, "use_font"), use_font);
+	if (get_field(o, "use_font"))
+		bool_field(get_field(o, "use_font"), use_font);
+	else if (!ce::vector_images_available() && !ce::pad_icon_font_family().empty())
+		use_font = true;   // SVG を描けないので font 版で出す
 
 	// "color": [r,g,b,a] (任意) — font mode のみ反映。 既定は白。 SVG mode
 	// では現状無視 (Kenney 元 SVG の色がそのまま出る)。 SVG への tint は
@@ -5822,6 +5828,12 @@ element_ptr LayoutBuilder::build_pad_icon(const picojson::object& o)
 		// pad_font_icon の size は内部で label.relative_font_size を呼ぶので
 		// scale を渡す。 JSON 側の "size" px をテーマ base で割って変換。
 		float size = resolve_font_scale(o, "size", "size_scale");
+		if (!has_font_field(o, "size", "size_scale")) {
+			// 大きさの指定が無ければ height を文字の大きさに使う (SVG 版と揃える)
+			float base = ce::get_theme().label_font._size;
+			if (base <= 0.0f) base = 14.0f;
+			size = static_cast<float>(number_or(o, "height", 48.0)) / base;
+		}
 		auto out = ce::pad_font_icon(name, size, tint);
 		register_id(o, out);
 		return out;
@@ -6858,6 +6870,18 @@ element_ptr LayoutBuilder::build_image(const picojson::object& o)
 			img = ce::share(ce::image(fp, ce::image::fit));
 		}
 	} catch (...) {
+		// SVG を描く手段が無い (ホストが SVG の描き手を持たない) ときは一度だけ知らせる
+		if (!ce::vector_images_available()) {
+			auto dot = path.rfind('.');
+			std::string ext = dot == std::string::npos ? std::string{} : path.substr(dot + 1);
+			for (auto& ch : ext) ch = char(std::tolower((unsigned char)ch));
+			static bool warned = false;
+			if (ext == "svg" && !warned) {
+				warned = true;
+				em_logf("elements_modal: SVG の画像 (%s など) は描けません — ホストが SVG の"
+				        "描き手を用意していません", path.c_str());
+			}
+		}
 		// pixmap 読込失敗 (未登録 mem:// / ファイル無し / デコード失敗)。
 		// 空スロット等では想定内なので空要素で継続 — ただし image_var 付きは
 		// «後から絵が入る» ので、 空画像で widget を保つ。

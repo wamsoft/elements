@@ -8,6 +8,7 @@
 
 #include <vector>
 #include <memory>
+#include <string>
 #include <cstdint>
 #include <elements/support/point.hpp>
 #include <infra/filesystem.hpp>
@@ -77,6 +78,43 @@ namespace cycfi { namespace elements
    };
 
    using pixmap_ptr = std::shared_ptr<pixmap>;
+
+   ////////////////////////////////////////////////////////////////////////////
+   // Vector images (SVG) through the host.
+   //
+   // Without a host rasterizer, pixmap loads vector images with ThorVG.
+   // A host that wants to decide how (or whether) vector images are drawn
+   // installs a vector_image_rasterizer: from then on every vector image is
+   // turned into pixels by it once, at load time, and ThorVG is never used for
+   // them. If the rasterizer cannot draw the image, loading fails.
+   ////////////////////////////////////////////////////////////////////////////
+   class vector_image_rasterizer
+   {
+   public:
+      virtual           ~vector_image_rasterizer() = default;
+
+      // Whether vector images can be drawn at all right now.
+      virtual bool      available() const = 0;
+
+      // Draw `data` (a file of type `ext`, lower case without the dot) at
+      // `scale` times its natural size into premultiplied ARGB8888 pixels
+      // (`w` x `h`, packed). Also report the natural size.
+      virtual bool      rasterize(std::uint8_t const* data, std::size_t size,
+                                  std::string const& ext, float scale,
+                                  std::vector<std::uint32_t>& pixels, int& w, int& h,
+                                  float& natural_w, float& natural_h) = 0;
+   };
+
+   void              set_vector_image_rasterizer(std::shared_ptr<vector_image_rasterizer> r);
+   std::shared_ptr<vector_image_rasterizer> get_vector_image_rasterizer();
+
+   // True when vector images can be loaded (always true without a host rasterizer).
+   bool              vector_images_available();
+
+   // Resolution a host rasterizer draws vector images at, relative to their
+   // natural size (default 2: crisp up to 2x on screen).
+   void              vector_image_oversample(float k);
+   float             vector_image_oversample();
 
    ////////////////////////////////////////////////////////////////////////////
    // pixmap_context allows drawing into a pixmap using tvg::SwCanvas.
