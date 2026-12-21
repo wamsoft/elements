@@ -5,6 +5,7 @@
 =============================================================================*/
 #include <elements/support/canvas.hpp>
 #include <elements/support/detail/soft_raster.hpp>
+#include <elements/support/render_sink.hpp>
 #if ELEMENTS_USE_THORVG
 #include <elements/support/detail/tvg_convert.hpp>
 #endif
@@ -147,6 +148,24 @@ namespace cycfi { namespace elements
       _initial_matrix = {scale_, 0, 0, 0, scale_, 0, 0, 0, 1};
       _inv_initial = invert(_initial_matrix);
       _state.matrix = _initial_matrix;
+
+      // 確認用: 環境変数 ELEMENTS_RENDER_SINK=soft / bitmap で、buf へ描く受け口を付ける
+      // (測るだけの小さな canvas には付けない)
+      static int sink_env = -1;   // 0 = 無し / 1 = soft / 2 = bitmap
+      if (sink_env < 0)
+      {
+#if defined(__ORBIS__) || defined(__PROSPERO__)
+         const char* v = nullptr;   // 環境変数の無い SDK
+#else
+         const char* v = std::getenv("ELEMENTS_RENDER_SINK");
+#endif
+         sink_env = !v ? 0 : std::strcmp(v, "soft") == 0 ? 1 : std::strcmp(v, "bitmap") == 0 ? 2 : 0;
+      }
+      if (sink_env && buf && std::size_t(w) * h > 16)
+      {
+         _own_sink = std::make_unique<soft_render_sink>(buf, int(w), int(h), int(w), sink_env == 1);
+         _sink = _own_sink.get();
+      }
    }
 
    canvas::canvas(canvas&& rhs)
@@ -163,7 +182,14 @@ namespace cycfi { namespace elements
     , _state(std::move(rhs._state))
     , _initial_matrix(rhs._initial_matrix)
     , _inv_initial(rhs._inv_initial)
+    , _sink(rhs._sink)
+    , _own_sink(std::move(rhs._own_sink))
+    , _scratch(std::move(rhs._scratch))
+    , _scr_x0(rhs._scr_x0), _scr_y0(rhs._scr_y0), _scr_x1(rhs._scr_x1), _scr_y1(rhs._scr_y1)
+    , _scr_any(rhs._scr_any)
    {
+      rhs._sink = nullptr;
+      rhs._scr_any = false;
 #if ELEMENTS_USE_THORVG
       rhs._tvg_canvas = nullptr;
 #else
@@ -173,6 +199,7 @@ namespace cycfi { namespace elements
 
    canvas::~canvas()
    {
+      commit_scratch();
       resolve_clear();
 #if ELEMENTS_USE_THORVG
       if (_tvg_canvas)
@@ -245,6 +272,16 @@ namespace cycfi { namespace elements
 
    void canvas::defer_clear(int x0, int y0, int x1, int y1)
    {
+      if (_sink && soft_mode())
+      {
+         // 受け口へはその場で渡す (塗りとまとめるのは画素へ直接描くときだけの工夫)
+         commit_scratch();
+         const detail::soft_rect r{std::max(x0, 0), std::max(y0, 0),
+                                   std::min(x1, int(_width)), std::min(y1, int(_height))};
+         if (!r.empty())
+            _sink->clear(r);
+         return;
+      }
       if (!_buffer)
          return;
       _clr_x0 = std::max(x0, 0); _clr_y0 = std::max(y0, 0);
@@ -267,8 +304,82 @@ namespace cycfi { namespace elements
       detail::clear_rect(t, {_clr_x0, _clr_y0, _clr_x1, _clr_y1});
    }
 
+   void canvas::set_render_sink(elements::render_sink* s)
+   {
+      commit_scratch();
+      _sink = s;
+      if (_own_sink && s != _own_sink.get())
+         _own_sink.reset();
+   }
+
+   void canvas::commit_scratch()
+   {
+      if (!_scr_any)
+         return;
+      _scr_any = false;
+      if (_sink && _scr_x0 < _scr_x1 && _scr_y0 < _scr_y1)
+         _sink->draw_bitmap(_scratch.data() + std::size_t(_scr_y0) * _width + _scr_x0,
+                            _scr_x1 - _scr_x0, _scr_y1 - _scr_y0, int(_width), _scr_x0, _scr_y0);
+   }
+
+   void canvas::device_clip(int& x0, int& y0, int& x1, int& y1) const
+   {
+      detail::soft_rect rc{0, 0, int(_width), int(_height)};
+      if (_vp_w >= 0)
+         rc = {std::max(_vp_x, 0), std::max(_vp_y, 0),
+               std::min(_vp_x + _vp_w, int(_width)), std::min(_vp_y + _vp_h, int(_height))};
+      if (_state.clip)
+      {
+         // canvas のクリップは device 座標の軸に沿った矩形 (clip() 参照)
+         if (_state.clip->pts.empty())
+            rc = {0, 0, 0, 0};
+         else
+         {
+            float cx0 = 1e30f, cy0 = 1e30f, cx1 = -1e30f, cy1 = -1e30f;
+            for (auto const& p : _state.clip->pts)
+            {
+               cx0 = std::min(cx0, p.x); cy0 = std::min(cy0, p.y);
+               cx1 = std::max(cx1, p.x); cy1 = std::max(cy1, p.y);
+            }
+            rc.x0 = std::max(rc.x0, int(std::floor(cx0 + 0.5f)));
+            rc.y0 = std::max(rc.y0, int(std::floor(cy0 + 0.5f)));
+            rc.x1 = std::min(rc.x1, int(std::floor(cx1 + 0.5f)));
+            rc.y1 = std::min(rc.y1, int(std::floor(cy1 + 0.5f)));
+         }
+      }
+      x0 = rc.x0; y0 = rc.y0; x1 = rc.x1; y1 = rc.y1;
+   }
+
    bool canvas::begin_direct(detail::soft_target& out, detail::soft_rect const* bounds, bool take_clear)
    {
+      if (_sink && soft_mode())
+      {
+         // 受け口へは作業用の画像で渡す: 前の分を渡してから、書く範囲だけ透明にして貸す
+         commit_scratch();
+         detail::soft_rect rc;
+         device_clip(rc.x0, rc.y0, rc.x1, rc.y1);
+         if (bounds)
+            rc = {std::max(rc.x0, bounds->x0), std::max(rc.y0, bounds->y0),
+                  std::min(rc.x1, bounds->x1), std::min(rc.y1, bounds->y1)};
+         if (rc.empty())
+            rc = {0, 0, 0, 0};
+         const std::size_t n = std::size_t(_width) * _height;
+         if (_scratch.size() < n)
+            _scratch.resize(n);
+         out.pixels = _scratch.data();
+         out.width = int(_width);
+         out.height = int(_height);
+         out.stride = int(_width);
+         out.zero = {};
+         out.clip = rc;
+         if (!rc.empty())
+         {
+            detail::clear_rect(out, rc);
+            _scr_x0 = rc.x0; _scr_y0 = rc.y0; _scr_x1 = rc.x1; _scr_y1 = rc.y1;
+            _scr_any = true;
+         }
+         return true;
+      }
       if (!soft_mode() || !_buffer)
          return false;
       if (_has_pending)
@@ -297,29 +408,8 @@ namespace cycfi { namespace elements
       out.width = int(_width);
       out.height = int(_height);
       out.stride = int(_width);
-      detail::soft_rect rc{0, 0, int(_width), int(_height)};
-      if (_vp_w >= 0)
-         rc = {std::max(_vp_x, 0), std::max(_vp_y, 0),
-               std::min(_vp_x + _vp_w, int(_width)), std::min(_vp_y + _vp_h, int(_height))};
-      if (_state.clip)
-      {
-         // canvas のクリップは device 座標の軸に沿った矩形 (clip() 参照)
-         if (_state.clip->pts.empty())
-            rc = {0, 0, 0, 0};
-         else
-         {
-            float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-            for (auto const& p : _state.clip->pts)
-            {
-               x0 = std::min(x0, p.x); y0 = std::min(y0, p.y);
-               x1 = std::max(x1, p.x); y1 = std::max(y1, p.y);
-            }
-            rc.x0 = std::max(rc.x0, int(std::floor(x0 + 0.5f)));
-            rc.y0 = std::max(rc.y0, int(std::floor(y0 + 0.5f)));
-            rc.x1 = std::min(rc.x1, int(std::floor(x1 + 0.5f)));
-            rc.y1 = std::min(rc.y1, int(std::floor(y1 + 0.5f)));
-         }
-      }
+      detail::soft_rect rc;
+      device_clip(rc.x0, rc.y0, rc.x1, rc.y1);
       out.clip = rc;
       return true;
    }
@@ -645,7 +735,7 @@ namespace cycfi { namespace elements
       auto const* gd = std::get_if<gradient_data>(&style);
       if (!c && !(gd && !gd->stops.empty()))
          return false;
-      if (!soft_mode() || !_buffer)
+      if (!soft_mode() || !(_buffer || _sink))
          return false;
       // これから塗る device 範囲 (制御点の外接矩形 + 線の太さ + AA の 1px)
       detail::soft_rect bounds{0, 0, 0, 0};
@@ -664,6 +754,40 @@ namespace cycfi { namespace elements
             pad += 0.5f * _state.line_width_val * std::sqrt(std::fabs(m.e11 * m.e22 - m.e12 * m.e21)) * 1.5f;
          bounds = {int(std::floor(x0 - pad)), int(std::floor(y0 - pad)),
                    int(std::ceil(x1 + pad)), int(std::ceil(y1 + pad))};
+      }
+      auto to8s = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+      if (_sink)
+      {
+         // 受け口が描けるならそのまま渡す。描けなければ下の CPU の経路で画像にして渡す
+         commit_scratch();
+         if (_path_cmds.empty())
+            return true;
+         detail::soft_rect clip;
+         device_clip(clip.x0, clip.y0, clip.x1, clip.y1);
+         clip = {std::max(clip.x0, bounds.x0), std::max(clip.y0, bounds.y0),
+                 std::min(clip.x1, bounds.x1), std::min(clip.y1, bounds.y1)};
+         if (clip.empty())
+            return true;
+         render_sink::path_ref path{_path_cmds.data(), _path_cmds.size(),
+                                    _path_pts.data(), _path_pts.size()};
+         render_sink::paint p;
+         static detail::soft_gradient sg;
+         if (gd)
+         {
+            if (!soft_gradient_style(stroke, sg))
+               return false;
+            p.gradient = &sg;
+         }
+         else
+         {
+            p.r = to8s(c->red); p.g = to8s(c->green); p.b = to8s(c->blue);
+            p.a = to8s(c->alpha * _state.global_alpha);
+         }
+         const bool done = stroke
+            ? _sink->stroke(path, _state.matrix, _state.line_width_val, p, clip)
+            : _sink->fill(path, _state.matrix, p, _state.fill_rule_val == vg::fill_rule::EvenOdd, clip);
+         if (done)
+            return true;
       }
       detail::soft_target t;
       // 単色の塗りだけは遅らせたクリアを引き受けられる (fill_axis_rect がまとめて書く)
@@ -706,6 +830,7 @@ namespace cycfi { namespace elements
    ///////////////////////////////////////////////////////////////////////////
    void canvas::flush()
    {
+      commit_scratch();
       flush_shapes();
    }
 

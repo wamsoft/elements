@@ -71,6 +71,7 @@ set(ELEMENTS_SOURCES
    src/support/a11y_tree.cpp
    src/support/canvas.cpp
    src/support/soft_raster.cpp
+   src/support/render_sink.cpp
    src/support/draw_utils.cpp
    src/support/font.cpp
    src/support/glyphs.cpp
@@ -154,6 +155,7 @@ set(ELEMENTS_HEADERS
    include/elements/support/block_text.hpp
    include/elements/support/canvas.hpp
    include/elements/support/vector_types.hpp
+   include/elements/support/render_sink.hpp
    include/elements/support/circle.hpp
    include/elements/support/color.hpp
    include/elements/support/context.hpp

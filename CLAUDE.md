@@ -69,6 +69,10 @@ Text rendering goes through the `text_backend` interface (`text_backend.hpp`). T
 
 Text shaping and font metrics go through the `glyph_layout_backend` and `font_backend` interfaces (`glyph_utils.hpp`). The only implementation uses HarfBuzz `hb_shape()` + `FT_Face` metrics directly. `glyphs.cpp` and `font.cpp` access fonts only through these interfaces.
 
+### Render Sink (drawing command hand-off)
+
+A host that draws on the GPU can take the canvas's drawing commands instead of pixels: `canvas::set_render_sink(render_sink*)` (`support/render_sink.hpp`). Fills, strokes and clears go to the sink first, with the path, matrix, paint (solid RGBA or a device-space `soft_gradient`) and the device clip rectangle. Whatever the sink declines (returns `false`), and everything written through `canvas::begin_direct` (images, the host's text backend), is drawn by the CPU into a canvas-sized scratch image and handed over as a premultiplied bitmap (`draw_bitmap`) before the next command, so draw order holds and any picture reaches the sink. A sink therefore only needs `draw_bitmap` and `clear` to be correct; faster paths are optional. Works in soft mode only (always, without ThorVG). `soft_render_sink` draws into a pixel buffer and is the reference: `ELEMENTS_RENDER_SINK=soft` (paths through the sink) or `=bitmap` (everything through `draw_bitmap`) attaches one automatically, and both must stay pixel-identical to drawing without a sink.
+
 ### Block Text Interface (rectangle flow)
 
 `master_glyphs::break_lines` is a width-greedy word wrap with no script awareness. A host that owns a full text engine usually has a better one *and* needs the two to agree — the same caption drawn by the host and by an Elements widget should break at the same places. So block layout goes through an injectable `block_text_backend` (`support/block_text.hpp`): the host calls `set_block_text_backend()`, and without one a built-in fallback uses Elements' own wrapping. The backend answers "where do the lines break, where does a `count` reveal cut, how tall is the block"; the glyph rendering stays on the normal `tvg::Text` path.

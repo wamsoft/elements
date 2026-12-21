@@ -30,6 +30,7 @@
 namespace cycfi { namespace elements
 {
    namespace detail { struct soft_target; struct soft_rect; struct soft_gradient; }
+   class render_sink;
 
    class canvas
    {
@@ -78,11 +79,22 @@ namespace cycfi { namespace elements
       static bool       soft_mode();
       static void       soft_mode(bool on);
 
+      // 描画命令の受け口 (render_sink.hpp) を差し込む。描き始める前に設定し、受け口は
+      // canvas より長く生きること。null で外す。soft モード (ThorVG 無しのビルドでは常に) で
+      // だけ働く。差し込むと画素バッファ (コンストラクタの buf) は使わないので null でよい。
+      // 環境変数 ELEMENTS_RENDER_SINK=soft / bitmap を付けると、buf へ描く確認用の受け口
+      // (soft_render_sink。bitmap は図形も全部画像の経路) が自動で付く
+      void              set_render_sink(elements::render_sink* s);
+      elements::render_sink* get_render_sink() const { return _sink; }
+
       // 直接塗る描画先 (画素・大きさ・書いてよい矩形) を得る。soft モードでなければ false。
       // 保留中の ThorVG の描画と重なりうるときはそれを先に済ませるので、描画順は呼んだ順の
       // まま。bounds (これから塗る device 矩形) を渡すと、重ならないときは済ませずに続ける。
       // take_clear = true なら、遅らせたクリアを済ませずに out.zero で渡す (受け取った側が
       // その範囲のクリアを必ず済ませる。単色の fill だけが使う)。
+      // 受け口があるときは、作業用の画像 (透明で初期化済み) を描画先として返し、書いた
+      // 中身は canvas の次の描画 (か flush) の前に受け口の draw_bitmap へ渡る。書いてよい
+      // 矩形は bounds の内側に狭まるので、bounds の外へは書かないこと
       bool              begin_direct(detail::soft_target& out, detail::soft_rect const* bounds = nullptr,
                                      bool take_clear = false);
 
@@ -426,6 +438,16 @@ namespace cycfi { namespace elements
       bool                          _clr_pending = false;
       void                          resolve_clear();
       bool                          soft_draw(bool stroke);
+      void                          device_clip(int& x0, int& y0, int& x1, int& y1) const;
+
+      // 描画命令の受け口 (set_render_sink)
+      elements::render_sink*        _sink = nullptr;
+      std::unique_ptr<elements::render_sink> _own_sink;   // 環境変数で付けた確認用
+      // 受け口へ画像で渡す作業領域 (canvas と同じ大きさ。使った範囲だけ初期化する)
+      std::vector<std::uint32_t>    _scratch;
+      int                           _scr_x0 = 0, _scr_y0 = 0, _scr_x1 = 0, _scr_y1 = 0;
+      bool                          _scr_any = false;
+      void                          commit_scratch();
       bool                          draw_picture_direct(pixmap const& pm, elements::rect src, elements::rect dest);
       static std::uint64_t          _flush_gen;
 

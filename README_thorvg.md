@@ -42,6 +42,8 @@ Vector images (SVG) work the same way: without a host hook, `pixmap` loads them 
 
 The library can also be built without ThorVG (`-DELEMENTS_USE_THORVG=OFF`). Shapes and images are then drawn only by the built-in CPU rasterizer (`soft_raster`), and the host supplies text rendering, glyph layout and fonts through the backend interfaces above (`canvas::set_text_backend`, `set_glyph_layout_backend`, `set_font_backend`). The canvas API uses its own types (`vector_types.hpp`) rather than ThorVG's, and the ThorVG-only members (`tvg_canvas()`, `add_pending()`, `make_clip_shape()`, `pixmap::picture()`) exist only in ThorVG builds.
 
+A host that renders on the GPU can receive drawing commands instead of pixels through `canvas::set_render_sink()` (`render_sink.hpp`); commands the sink declines arrive as CPU-drawn bitmaps, so a sink that implements only `draw_bitmap` and `clear` is already correct.
+
 ### Multilingual Text (ThorVG FT Loader)
 
 ThorVG is built with the fork's **FreeType + HarfBuzz text loader** (`TVG_LOADER_FT=ON`) instead of the built-in minimal TTF reader (`TVG_LOADER_TTF=OFF`). This adds:
