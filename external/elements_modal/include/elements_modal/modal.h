@@ -45,6 +45,8 @@ struct SDL_Window;
 #include <variant>
 #include <vector>
 
+namespace cycfi::elements { class render_sink; }
+
 namespace elements_modal {
 
 //! @brief state widget の値型。 checkbox/toggle/slide → bool、
@@ -719,6 +721,14 @@ public:
 	                              int surface_w, int surface_h,
 	                              render_rect& out_rect,
 	                              render_rect& out_updated_px);
+
+	//! @brief 描画命令の受け口 (cycfi::elements::render_sink) を差し込む。
+	//!        設定中は render_to_buffer(_partial) が画素バッファへ描かずに、
+	//!        命令を受け口へ渡す (pixel_buffer は nullptr でよい。大きさの
+	//!        引数はそのまま使う)。部分再描画では、受け口側の描画先に前回の
+	//!        内容が残っていること。nullptr で外す。受け口は描画の間だけ
+	//!        生きていればよい (session は所有しない)。
+	void set_render_sink(cycfi::elements::render_sink* sink);
 
 	//! @brief 直近の render_to_buffer で計算された描画矩形 (surface logical)。
 	//!        on_mouse_* に渡す座標は surface logical 座標で渡せば、 内部で

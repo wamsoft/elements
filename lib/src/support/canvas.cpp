@@ -197,9 +197,18 @@ namespace cycfi { namespace elements
 #endif
    }
 
+   namespace
+   {
+      // 受け口へ渡す作業用の画像は canvas ごとに作り直さず使い回す (画面の大きさの
+      // 確保と 0 埋めはフレームごとには重い)。中身は begin_direct が書く範囲だけ消す
+      thread_local std::vector<std::uint32_t> scratch_pool;
+   }
+
    canvas::~canvas()
    {
       commit_scratch();
+      if (_scratch.size() > scratch_pool.size())
+         scratch_pool.swap(_scratch);
       resolve_clear();
 #if ELEMENTS_USE_THORVG
       if (_tvg_canvas)
@@ -365,7 +374,12 @@ namespace cycfi { namespace elements
             rc = {0, 0, 0, 0};
          const std::size_t n = std::size_t(_width) * _height;
          if (_scratch.size() < n)
-            _scratch.resize(n);
+         {
+            if (_scratch.empty() && scratch_pool.size() >= n)
+               _scratch.swap(scratch_pool);
+            else
+               _scratch.resize(n);
+         }
          out.pixels = _scratch.data();
          out.width = int(_width);
          out.height = int(_height);

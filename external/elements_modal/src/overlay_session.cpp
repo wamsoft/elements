@@ -24,6 +24,7 @@
 
 #include <elements.hpp>
 #include <elements/support/resource_loader.hpp>
+#include <elements/support/render_sink.hpp>
 
 #include <algorithm>
 #include <array>
@@ -391,6 +392,8 @@ struct overlay_session::impl
 	float dirty_px_l_ = 0, dirty_px_t_ = 0, dirty_px_r_ = 0, dirty_px_b_ = 0;
 	// 直近 render の buffer サイズ。 密度が変わったら蓄積 px 矩形は無効。
 	int last_buf_w_ = 0, last_buf_h_ = 0;
+	// 描画命令の受け口 (set_render_sink)。null なら画素バッファへ描く
+	ce::render_sink* sink_ = nullptr;
 	void mark_dirty_rect_px(float l, float t, float r, float b)
 	{
 		needs_render_ = true;
@@ -1753,6 +1756,11 @@ bool overlay_session::render_to_buffer_partial(std::uint32_t* pixel_buffer,
 	                             /*allow_partial=*/true, out_updated_px);
 }
 
+void overlay_session::set_render_sink(ce::render_sink* sink)
+{
+	_impl->sink_ = sink;
+}
+
 bool overlay_session::render_to_buffer_impl(std::uint32_t* pixel_buffer,
                                             int buffer_w_px, int buffer_h_px,
                                             int surface_w, int surface_h,
@@ -1762,7 +1770,7 @@ bool overlay_session::render_to_buffer_impl(std::uint32_t* pixel_buffer,
 {
 	out_rect = {};
 	out_updated_px = {};
-	if (!_impl->view || !pixel_buffer || buffer_w_px <= 0 || buffer_h_px <= 0) {
+	if (!_impl->view || !(pixel_buffer || _impl->sink_) || buffer_w_px <= 0 || buffer_h_px <= 0) {
 		return false;
 	}
 	if (_impl->finished_) return false;
@@ -1821,6 +1829,8 @@ bool overlay_session::render_to_buffer_impl(std::uint32_t* pixel_buffer,
 		                static_cast<std::uint32_t>(buffer_w_px),
 		                static_cast<std::uint32_t>(buffer_h_px),
 		                render_scale };
+		if (_impl->sink_)
+			cnv.set_render_sink(_impl->sink_);
 		// 描く範囲をゼロクリア (部分再描画ならダーティ矩形内だけ。他は前回描画のまま
 		// = クリップ外は不変)。CPU で直接塗るモードでは最初の描画まで遅らせ、背景の
 		// 矩形と 1 回の書き込みにまとめる (それ以外ではその場でクリア)
