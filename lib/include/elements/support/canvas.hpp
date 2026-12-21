@@ -60,10 +60,12 @@ namespace cycfi { namespace elements
       // Access for text backends
       void              flush_shapes();
 
-      // 図形と文字を ThorVG を通さず CPU で直接塗るモード (試作)。
-      // 環境変数 ELEMENTS_RASTER=soft のときだけ有効。単色の塗り・線が対象で、
-      // グラデーションと画像は従来どおり ThorVG。
+      // 図形と画像を ThorVG を通さず CPU で直接塗るモード (試作、既定は無効)。
+      // 単色・線形グラデーションの塗りと線、画像が対象で、それ以外は従来どおり ThorVG。
+      // soft_mode(bool) で切り替える。一度も呼ばれなければ環境変数
+      // ELEMENTS_RASTER=soft のときだけ有効。描画を始める前に設定すること。
       static bool       soft_mode();
+      static void       soft_mode(bool on);
 
       // 直接塗る描画先 (画素・大きさ・書いてよい矩形) を得る。soft モードでなければ false。
       // 保留中の ThorVG の描画と重なりうるときはそれを先に済ませるので、描画順は呼んだ順の

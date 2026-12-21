@@ -161,13 +161,25 @@ namespace cycfi { namespace elements
    ///////////////////////////////////////////////////////////////////////////
    // Soft raster (試作): 図形・文字を CPU で直接塗る
    ///////////////////////////////////////////////////////////////////////////
+   namespace
+   {
+      // -1 = 未設定 (環境変数で決める) / 0 = 無効 / 1 = 有効
+      int soft_mode_state = -1;
+   }
+
    bool canvas::soft_mode()
    {
-      static const bool on = [] {
+      if (soft_mode_state < 0)
+      {
          const char* v = std::getenv("ELEMENTS_RASTER");
-         return v && std::strcmp(v, "soft") == 0;
-      }();
-      return on;
+         soft_mode_state = (v && std::strcmp(v, "soft") == 0) ? 1 : 0;
+      }
+      return soft_mode_state != 0;
+   }
+
+   void canvas::soft_mode(bool on)
+   {
+      soft_mode_state = on ? 1 : 0;
    }
 
    void canvas::note_pending(float x0, float y0, float x1, float y1)
