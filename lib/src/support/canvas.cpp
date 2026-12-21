@@ -290,7 +290,9 @@ namespace cycfi { namespace elements
    {
       struct picture_raster
       {
+         void const* id = nullptr;      // 絵 (tvg::Picture) か画素の先頭
          tvg::Picture* pic = nullptr;   // ref() して持つ (アドレスが再利用されないように)
+         std::shared_ptr<void const> keep;   // 画素の持ち主 (同上)
          float sx = 0, sy = 0, fx = 0, fy = 0;
          int w = 0, h = 0;
          std::vector<std::uint32_t> pixels;
@@ -308,14 +310,46 @@ namespace cycfi { namespace elements
          {
             for (auto& e : entries)
                if (e.pic) e.pic->unref();
-            entries.clear();
+            entries.clear();   // keep も一緒に放す
             total_px = 0;
+         }
+
+         picture_raster* find(void const* id, float sx, float sy, float fx, float fy, int w, int h)
+         {
+            for (auto& e : entries)
+               if (e.id == id && e.sx == sx && e.sy == sy && e.fx == fx && e.fy == fy && e.w == w && e.h == h)
+                  return &e;
+            return nullptr;
+         }
+
+         picture_raster& add(picture_raster&& e)
+         {
+            if (total_px + std::size_t(e.w) * e.h > max_px || entries.size() >= max_entries)
+               clear();
+            total_px += std::size_t(e.w) * e.h;
+            entries.push_back(std::move(e));
+            return entries.back();
+         }
+
+         // 画素を持つ pixmap: 自前の拡大縮小で作る
+         picture_raster const* get(pixmap const& pm, float sx, float sy, float fx, float fy, int w, int h)
+         {
+            if (auto* e = find(pm.pixels(), sx, sy, fx, fy, w, h))
+               return e;
+            picture_raster e;
+            e.id = pm.pixels();
+            e.keep = pm.pixel_owner();
+            e.sx = sx; e.sy = sy; e.fx = fx; e.fy = fy; e.w = w; e.h = h;
+            e.pixels.assign(std::size_t(w) * h, 0u);
+            detail::scale_image(pm.pixels(), pm.pixel_width(), pm.pixel_height(), pm.pixel_width(),
+                                sx, sy, fx, fy, e.pixels.data(), w, h);
+            return &add(std::move(e));
          }
 
          picture_raster const* get(tvg::Picture* base, float sx, float sy, float fx, float fy, int w, int h)
          {
             for (auto& e : entries)
-               if (e.pic == base && e.sx == sx && e.sy == sy && e.fx == fx && e.fy == fy && e.w == w && e.h == h)
+               if (e.id == base && e.sx == sx && e.sy == sy && e.fx == fx && e.fy == fy && e.w == w && e.h == h)
                   return &e;
             if (total_px + std::size_t(w) * h > max_px || entries.size() >= max_entries)
                clear();   // 単純に全部捨てる (アニメで倍率が毎フレーム変わる絵などで溢れる)
@@ -338,9 +372,8 @@ namespace cycfi { namespace elements
             delete cv;
             base->ref();
             e.pic = base;
-            total_px += std::size_t(w) * h;
-            entries.push_back(std::move(e));
-            return &entries.back();
+            e.id = base;
+            return &add(std::move(e));
          }
       };
 
@@ -351,50 +384,115 @@ namespace cycfi { namespace elements
       }
    }
 
-   bool canvas::draw_picture_direct(tvg::Picture* base, float scale, elements::rect src, elements::rect dest)
+   bool canvas::draw_picture_direct(pixmap const& pm, elements::rect src, elements::rect dest)
    {
       auto const& m = _state.matrix;
+      const float scale = pm.scale();
+      std::uint32_t const* px = pm.pixels();
+      tvg::Picture* base = px ? nullptr : pm.picture();
+      const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
+      const std::uint32_t a8 = std::uint32_t(ga * 255.0f + 0.5f);
+      const int pw = pm.pixel_width(), ph = pm.pixel_height();
+      if (pw <= 0 || ph <= 0)
+         return true;
+
+      // 絵の画素 → 論理: x = sx * px + tx (ThorVG 経路と同じ写像)
+      const float sx = scale * dest.width() / src.width();
+      const float sy = scale * dest.height() / src.height();
+      const float tx = dest.left - src.left * dest.width() / src.width();
+      const float ty = dest.top - src.top * dest.height() / src.height();
+
       if (m.e12 != 0 || m.e21 != 0 || m.e11 <= 0 || m.e22 <= 0)
-         return false;   // 回転・反転は ThorVG
-      float pw = 0, ph = 0;
-      if (base->size(&pw, &ph) != tvg::Result::Success || pw <= 0 || ph <= 0)
-         return false;
-      // 絵の座標 → device: x' = ax * x + bx (ThorVG 経路と同じ写像)
-      const float ax = m.e11 * scale * dest.width() / src.width();
-      const float ay = m.e22 * scale * dest.height() / src.height();
-      const float bx = m.e11 * (dest.left - src.left * dest.width() / src.width()) + m.e13;
-      const float by = m.e22 * (dest.top - src.top * dest.height() / src.height()) + m.e23;
+      {
+         // 回転・反転: 画素を持つものだけ自前で (ベクタの絵は ThorVG)
+         if (!px)
+            return false;
+         // 画素 → device の行列とその逆
+         const float a11 = m.e11 * sx, a12 = m.e12 * sy, a13 = m.e11 * tx + m.e12 * ty + m.e13;
+         const float a21 = m.e21 * sx, a22 = m.e22 * sy, a23 = m.e21 * tx + m.e22 * ty + m.e23;
+         const float det = a11 * a22 - a12 * a21;
+         if (std::fabs(det) < 1e-12f)
+            return true;
+         const float i11 = a22 / det, i12 = -a12 / det, i21 = -a21 / det, i22 = a11 / det;
+         const float i13 = -(i11 * a13 + i12 * a23), i23 = -(i21 * a13 + i22 * a23);
+         // 書く範囲: dest の 4 隅の外接矩形 (ThorVG 経路の切り抜きと同じ)
+         float xs[4], ys[4];
+         const float cx[4] = {dest.left, dest.right, dest.right, dest.left};
+         const float cy[4] = {dest.top, dest.top, dest.bottom, dest.bottom};
+         for (int i = 0; i < 4; ++i)
+         {
+            xs[i] = m.e11 * cx[i] + m.e12 * cy[i] + m.e13;
+            ys[i] = m.e21 * cx[i] + m.e22 * cy[i] + m.e23;
+         }
+         const detail::soft_rect bounds{int(std::floor(std::min({xs[0], xs[1], xs[2], xs[3]}))),
+                                        int(std::floor(std::min({ys[0], ys[1], ys[2], ys[3]}))),
+                                        int(std::ceil(std::max({xs[0], xs[1], xs[2], xs[3]}))),
+                                        int(std::ceil(std::max({ys[0], ys[1], ys[2], ys[3]})))};
+         detail::soft_target t;
+         if (!begin_direct(t, &bounds))
+            return false;
+         detail::draw_image_affine(t, bounds, px, pw, ph, pw, i11, i12, i13, i21, i22, i23, a8);
+         return true;
+      }
+
+      // 絵の座標 → device: x' = ax * x + bx
+      const float ax = m.e11 * sx, ay = m.e22 * sy;
+      const float bx = m.e11 * tx + m.e13, by = m.e22 * ty + m.e23;
       const float ox = std::floor(bx), oy = std::floor(by);
       // 小数部は 1/8 px に丸めて絵に焼く (位置の小数ごとに作り直しすぎないように)
       const float fx = std::round((bx - ox) * 8.0f) / 8.0f, fy = std::round((by - oy) * 8.0f) / 8.0f;
       const int w = int(std::ceil(pw * ax + fx)), h = int(std::ceil(ph * ay + fy));
       if (w <= 0 || h <= 0)
          return true;
-      if (std::size_t(w) * h > (2u << 20))
-         return false;   // 大きな絵 (アトラスなど) は取っておかず ThorVG で
 
       // 書く範囲: dest の device 矩形
       const detail::soft_rect bounds{int(std::floor(m.e11 * dest.left + m.e13)),
                                      int(std::floor(m.e22 * dest.top + m.e23)),
                                      int(std::ceil(m.e11 * dest.right + m.e13)),
                                      int(std::ceil(m.e22 * dest.bottom + m.e23))};
+      const bool same_size = px && ax == 1.0f && ay == 1.0f;
+      const bool large = std::size_t(w) * h > (2u << 20);
+      if (large && !px)
+         return false;   // 大きなベクタの絵は取っておかず ThorVG で
       detail::soft_target t;
       if (!begin_direct(t, &bounds))
          return false;
-      auto const* e = picture_cache().get(base, ax, ay, fx, fy, w, h);
-      if (!e)
-         return false;
-      const int x0 = std::max({t.clip.x0, bounds.x0, int(ox)}), x1 = std::min({t.clip.x1, bounds.x1, int(ox) + w});
-      const int y0 = std::max({t.clip.y0, bounds.y0, int(oy)}), y1 = std::min({t.clip.y1, bounds.y1, int(oy) + h});
-      if (x0 >= x1 || y0 >= y1)
-         return true;
-      const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
-      const std::uint32_t a8 = std::uint32_t(ga * 255.0f + 0.5f);
       if (!a8)
+         return true;
+
+      if (large && !same_size)
+      {
+         // 大きな絵の拡大縮小: 取っておかず毎回直接
+         const float i11 = 1.0f / ax, i22 = 1.0f / ay;
+         detail::draw_image_affine(t, bounds, px, pw, ph, pw, i11, 0, -bx * i11, 0, i22, -by * i22, a8);
+         return true;
+      }
+
+      // 等倍の画素はそのまま、それ以外は倍率ごとに作って取っておく
+      std::uint32_t const* img = nullptr;
+      int iw = w, ih = h, istride = w, ix = int(ox), iy = int(oy);
+      if (same_size)
+      {
+         img = px;
+         iw = pw; ih = ph; istride = pw;
+         ix = int(ox) + int(std::nearbyint(fx));
+         iy = int(oy) + int(std::nearbyint(fy));
+      }
+      else
+      {
+         auto const* e = px ? picture_cache().get(pm, ax, ay, fx, fy, w, h)
+                            : picture_cache().get(base, ax, ay, fx, fy, w, h);
+         if (!e)
+            return false;
+         img = e->pixels.data();
+      }
+      const int x0 = std::max({t.clip.x0, bounds.x0, ix}), x1 = std::min({t.clip.x1, bounds.x1, ix + iw});
+      const int y0 = std::max({t.clip.y0, bounds.y0, iy}), y1 = std::min({t.clip.y1, bounds.y1, iy + ih});
+      if (x0 >= x1 || y0 >= y1)
          return true;
       for (int y = y0; y < y1; ++y)
          detail::blend_premul_span(t.pixels + std::size_t(y) * t.stride + x0,
-                                   e->pixels.data() + std::size_t(y - int(oy)) * w + (x0 - int(ox)),
+                                   img + std::size_t(y - iy) * istride + (x0 - ix),
                                    x1 - x0, a8);
       return true;
    }
@@ -404,8 +502,8 @@ namespace cycfi { namespace elements
       auto const& style = stroke ? _state.stroke_style_data : _state.fill_style_data;
       auto const* c = std::get_if<color>(&style);
       auto const* gd = std::get_if<gradient_data>(&style);
-      if (!c && !(gd && gd->is_linear && !stroke && !gd->stops.empty()))
-         return false;   // 円形のグラデーションと線のグラデーションは ThorVG
+      if (!c && !(gd && !gd->stops.empty()))
+         return false;
       if (!soft_mode() || !_buffer)
          return false;
       // これから塗る device 範囲 (制御点の外接矩形 + 線の太さ + AA の 1px)
@@ -440,18 +538,33 @@ namespace cycfi { namespace elements
       static detail::soft_raster rs;
       if (gd)
       {
-         // 線形グラデーション。位置 t は user 空間で start→end へ射影した割合。
-         // device 画素からは逆行列で user へ戻すので、t は device 座標の 1 次式になる
          static detail::soft_gradient g;
          const tvg::Matrix inv = invert(_state.matrix);
-         const float dx = gd->end.x - gd->start.x, dy = gd->end.y - gd->start.y;
-         const float l2 = dx * dx + dy * dy;
-         if (l2 <= 0)
-            return false;
-         g.gx = (inv.e11 * dx + inv.e21 * dy) / l2;
-         g.gy = (inv.e12 * dx + inv.e22 * dy) / l2;
-         g.g0 = ((inv.e13 - gd->start.x) * dx + (inv.e23 - gd->start.y) * dy) / l2;
-         if (std::fabs(g.gx) < 1e-9f) g.gx = 0.0f;
+         if (gd->is_linear)
+         {
+            // 線形: 位置 t は user 空間で start→end へ射影した割合。device 画素からは
+            // 逆行列で user へ戻すので、t は device 座標の 1 次式になる
+            const float dx = gd->end.x - gd->start.x, dy = gd->end.y - gd->start.y;
+            const float l2 = dx * dx + dy * dy;
+            if (l2 <= 0)
+               return false;
+            g.radial = false;
+            g.gx = (inv.e11 * dx + inv.e21 * dy) / l2;
+            g.gy = (inv.e12 * dx + inv.e22 * dy) / l2;
+            g.g0 = ((inv.e13 - gd->start.x) * dx + (inv.e23 - gd->start.y) * dy) / l2;
+            if (std::fabs(g.gx) < 1e-9f) g.gx = 0.0f;
+         }
+         else
+         {
+            // 放射: ThorVG と同じく c2 / c2_radius が外側の円、c1 / c1_radius が焦点の円
+            if (gd->c2_radius <= 0)
+               return false;
+            g.radial = true;
+            g.i11 = inv.e11; g.i12 = inv.e12; g.i13 = inv.e13;
+            g.i21 = inv.e21; g.i22 = inv.e22; g.i23 = inv.e23;
+            g.cx = gd->c2.x; g.cy = gd->c2.y; g.r = gd->c2_radius;
+            g.fx = gd->c1.x; g.fy = gd->c1.y; g.fr = std::max(0.0f, gd->c1_radius);
+         }
          // 色表: 止めの間を straight の RGBA で補間し、不透明度を掛けて前乗算 (端は延長)
          auto const& stops = gd->stops;
          const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
@@ -500,8 +613,12 @@ namespace cycfi { namespace elements
                      | ((std::uint32_t(to8(col.green)) * a8 + 127) / 255 << 8)
                      | ((std::uint32_t(to8(col.blue)) * a8 + 127) / 255);
          }
-         rs.fill(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
-                 _state.matrix, g);
+         if (stroke)
+            rs.stroke(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
+                      _state.matrix, _state.line_width_val, g);
+         else
+            rs.fill(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
+                    _state.matrix, g);
          return true;
       }
       const std::uint8_t a = to8(c->alpha * _state.global_alpha);
@@ -1332,11 +1449,14 @@ namespace cycfi { namespace elements
           dest.width() <= 0 || dest.height() <= 0)
          return;
 
-      auto* base = pm.picture();
-      if (!base)
+      if (!pm.pixels() && !pm.picture())
          return;
 
-      if (soft_mode() && draw_picture_direct(base, pm.scale(), src, dest))
+      if (soft_mode() && draw_picture_direct(pm, src, dest))
+         return;
+
+      auto* base = pm.picture();
+      if (!base)
          return;
 
       auto* paint = base->duplicate();

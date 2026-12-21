@@ -44,12 +44,35 @@ namespace cycfi::elements::detail
    void blend_solid_span(std::uint32_t* dst, int n, std::uint32_t src);
    void blend_premul_span(std::uint32_t* dst, std::uint32_t const* src, int n, std::uint32_t ga = 255);
 
-   // 線形グラデーション: device 画素 (x, y) の中心での位置 t = gx*x + gy*y + g0 (0..1 に詰める)
-   // を 256 段の色表 (前乗算 ARGB、不透明度込み) で引く
+   // 画像 (前乗算 ARGB) を軸に沿って拡大縮小し、dw x dh の dst (透明で初期化済み) へ書く。
+   // 画像の画素 (px, py) は dst の (ax * px + fx, ay * py + fy) に来る。取り方は ThorVG の SW に
+   // 合わせる (拡大は双一次、0.5 倍未満の縮小は近傍の平均、縁は覆う面積で薄める)
+   void scale_image(std::uint32_t const* src, int sw, int sh, int sstride,
+                    float ax, float ay, float fx, float fy,
+                    std::uint32_t* dst, int dw, int dh);
+
+   // 画像を一般のアフィン変換 (回転・反転を含む) で描画先へ重ねる。inv は device 座標 →
+   // 画像の画素座標の逆変換 (u = i11 x + i12 y + i13, v = i21 x + i22 y + i23)。
+   // bounds は書く範囲 (device px、t.clip とも交わる)。ga は全体の不透明度 (0..255)
+   void draw_image_affine(soft_target const& t, soft_rect const& bounds,
+                          std::uint32_t const* src, int sw, int sh, int sstride,
+                          float i11, float i12, float i13, float i21, float i22, float i23,
+                          std::uint32_t ga);
+
+   // グラデーション。位置 t (0..1 に詰める) を 256 段の色表 (前乗算 ARGB、不透明度込み) で引く。
+   //   線形: device 画素 (x, y) の中心で t = gx*x + gy*y + g0
+   //   放射: 画素の中心を逆行列 (i11..i23) で user 空間へ戻し、焦点の円 (fx, fy, fr) から外側の円
+   //         (cx, cy, r) へ広がる円の列のどれに乗るか (2 点の円錐。焦点 = 中心・fr = 0 なら距離 / r)
    struct soft_gradient
    {
+      bool radial = false;
       float gx = 0, gy = 0, g0 = 0;
+      float i11 = 1, i12 = 0, i13 = 0, i21 = 0, i22 = 1, i23 = 0;
+      float cx = 0, cy = 0, r = 0, fx = 0, fy = 0, fr = 0;
       std::uint32_t lut[256] = {};
+
+      // 放射の位置 (user 座標)。どの円にも乗らない点は 0
+      float radial_t(float ux, float uy) const;
    };
 
    class soft_raster
@@ -71,6 +94,11 @@ namespace cycfi::elements::detail
                   tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
                   std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a);
 
+      // グラデーションの線
+      void stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
+                  tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+                  soft_gradient const& grad);
+
    private:
       struct pt { float x, y; };
       struct subpath { std::vector<pt> p; bool closed = false; };
@@ -85,6 +113,7 @@ namespace cycfi::elements::detail
       void render(soft_target const& t, std::uint8_t r, std::uint8_t g, std::uint8_t b,
                   std::uint8_t a);
       void accumulate_line(pt p0, pt p1);
+      void accumulate_local(pt p0, pt p1);
 
       soft_gradient const* _grad = nullptr;   // 塗る間だけ指す (null = 単色)
       std::vector<subpath> _subs;

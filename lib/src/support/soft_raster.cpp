@@ -395,10 +395,45 @@ namespace cycfi::elements::detail
    ////////////////////////////////////////////////////////////////////////////
    void soft_raster::accumulate_line(pt p0, pt p1)
    {
+      // 積算領域の左右の端 (x = 0, _rw) で辺を切り分ける。はみ出した部分は端の縦線に
+      // 置き換わる (左へはみ出した分は積算で内側に効き、右へはみ出した分は見えない列に
+      // 落ちる)。端点の x を詰めるだけだと、領域をまたぐ辺の傾きが変わってしまう
+      p0.x -= _rx; p1.x -= _rx;
+      float ts[4];
+      int n = 0;
+      ts[n++] = 0.0f;
+      const float dx = p1.x - p0.x;
+      if (dx != 0.0f)
+      {
+         for (float bound : {0.0f, float(_rw)})
+         {
+            const float tv = (bound - p0.x) / dx;
+            if (tv > 0.0f && tv < 1.0f) ts[n++] = tv;
+         }
+         if (n == 3 && ts[1] > ts[2]) std::swap(ts[1], ts[2]);
+      }
+      ts[n++] = 1.0f;
+      if (n == 2)
+      {
+         accumulate_local(p0, p1);
+         return;
+      }
+      const float dy = p1.y - p0.y;
+      pt a = p0;
+      for (int i = 1; i < n; ++i)
+      {
+         const pt b = i + 1 == n ? p1 : pt{p0.x + dx * ts[i], p0.y + dy * ts[i]};
+         accumulate_local(a, b);
+         a = b;
+      }
+   }
+
+   void soft_raster::accumulate_local(pt p0, pt p1)
+   {
       const int W = _rw + 2;
-      // 領域の左右は x を詰める (左へはみ出した分は積算で内側に効く)
-      p0.x = clampf(p0.x - _rx, 0.0f, float(_rw));
-      p1.x = clampf(p1.x - _rx, 0.0f, float(_rw));
+      // 呼ぶ側で領域の左右の端で切り分けてあるので、外側の部分は端の縦線に詰める
+      p0.x = clampf(p0.x, 0.0f, float(_rw));
+      p1.x = clampf(p1.x, 0.0f, float(_rw));
       p0.y -= _ry; p1.y -= _ry;
       if (p0.y == p1.y) return;
       float dir = 1.0f;
@@ -514,6 +549,19 @@ namespace cycfi::elements::detail
                return (((c >> 24) * cov >> 8) << 24) | ((((c >> 16) & 0xff) * cov >> 8) << 16)
                     | ((((c >> 8) & 0xff) * cov >> 8) << 8) | ((c & 0xff) * cov >> 8);
             };
+            if (grad->radial)
+            {
+               const float py = float(grad_y) + 0.5f;
+               for (int i = 0; i < n; ++i)
+               {
+                  const float px = float(x0 + i) + 0.5f;
+                  const float ux = grad->i11 * px + grad->i12 * py + grad->i13;
+                  const float uy = grad->i21 * px + grad->i22 * py + grad->i23;
+                  const std::uint32_t c = scale(lut_at(grad->radial_t(ux, uy)));
+                  blend_solid_span(dst + i, 1, c);
+               }
+               return;
+            }
             if (grad->gx == 0.0f)
             {
                blend_solid_span(dst, n, scale(lut_at(base)));   // 縦のグラデーション: 行で 1 色
@@ -605,6 +653,31 @@ namespace cycfi::elements::detail
       for (auto const& s : _subs)
          add_polygon(s.p, false);   // 塗りは閉じていなくても閉じて扱う
       render(t, r, g, b, a);
+   }
+
+   float soft_gradient::radial_t(float ux, float uy) const
+   {
+      // 円 C(t) = F + t (C - F)、半径 R(t) = fr + t (r - fr) が点 p を通る t のうち、
+      // R(t) >= 0 で大きい方 (外側の円が手前に描かれる規則)
+      const float cdx = cx - fx, cdy = cy - fy, dr = r - fr;
+      const float px = ux - fx, py = uy - fy;
+      const float a = cdx * cdx + cdy * cdy - dr * dr;
+      const float b = px * cdx + py * cdy + fr * dr;
+      const float c = px * px + py * py - fr * fr;
+      if (std::fabs(a) < 1e-6f * (r * r + 1e-6f))
+      {
+         if (std::fabs(b) < 1e-12f) return 0.0f;
+         const float tv = c / (2.0f * b);
+         return fr + tv * dr >= 0.0f ? tv : 0.0f;
+      }
+      const float disc = b * b - a * c;
+      if (disc < 0.0f) return 0.0f;
+      const float sq = std::sqrt(disc);
+      const float t1 = (b + sq) / a, t2 = (b - sq) / a;
+      const float hi = std::max(t1, t2), lo = std::min(t1, t2);
+      if (fr + hi * dr >= 0.0f) return hi;
+      if (fr + lo * dr >= 0.0f) return lo;
+      return 0.0f;
    }
 
    void soft_raster::fill(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
@@ -795,4 +868,172 @@ namespace cycfi::elements::detail
       }
       render(t, r, g, b, a);
    }
+
+   void soft_raster::stroke(soft_target const& t, tvg::PathCommand const* cmds, std::size_t ncmds,
+                            tvg::Point const* pts, std::size_t npts, tvg::Matrix const& m, float width,
+                            soft_gradient const& grad)
+   {
+      _grad = &grad;
+      stroke(t, cmds, ncmds, pts, npts, m, width, 0, 0, 0, 255);
+      _grad = nullptr;
+   }
 }
+
+namespace cycfi { namespace elements { namespace detail
+{
+   namespace
+   {
+      // ThorVG の INTERPOLATE / ALPHA_BLEND と同じ整数演算
+      inline std::uint32_t lerp_argb(std::uint32_t s, std::uint32_t d, std::uint8_t a)
+      {
+         return (((((((s >> 8) & 0xff00ff) - ((d >> 8) & 0xff00ff)) * a) + (d & 0xff00ff00)) & 0xff00ff00)
+              + ((((((s & 0xff00ff) - (d & 0xff00ff)) * a) >> 8) + (d & 0xff00ff)) & 0xff00ff));
+      }
+      inline std::uint32_t scale_argb(std::uint32_t c, std::uint32_t a)
+      {
+         ++a;
+         return (((((c >> 8) & 0x00ff00ff) * a) & 0xff00ff00) + ((((c & 0x00ff00ff) * a) >> 8) & 0x00ff00ff));
+      }
+
+      // 双一次 (sx, sy は画素の左上を 0 とする座標)
+      inline std::uint32_t sample_up(std::uint32_t const* img, int stride, int w, int h, float sx, float sy)
+      {
+         int rx = int(sx), ry = int(sy);
+         if (sx < 0) rx = 0;
+         if (sy < 0) ry = 0;
+         if (rx >= w) rx = w - 1;
+         if (ry >= h) ry = h - 1;
+         const int rx2 = std::min(rx + 1, w - 1), ry2 = std::min(ry + 1, h - 1);
+         const std::uint8_t dx = sx > 0.0f ? std::uint8_t(std::min(255.0f, (sx - rx) * 255.0f)) : 0;
+         const std::uint8_t dy = sy > 0.0f ? std::uint8_t(std::min(255.0f, (sy - ry) * 255.0f)) : 0;
+         const std::uint32_t c1 = img[rx + std::size_t(ry) * stride], c2 = img[rx2 + std::size_t(ry) * stride];
+         const std::uint32_t c3 = img[rx + std::size_t(ry2) * stride], c4 = img[rx2 + std::size_t(ry2) * stride];
+         return lerp_argb(lerp_argb(c4, c3, dx), lerp_argb(c2, c1, dx), dy);
+      }
+
+      // 2n x 2n の平均 (n / 2 + 1 おきに拾う。ThorVG と同じ)
+      inline std::uint32_t sample_down(std::uint32_t const* img, int stride, int w, int h, float sx, float sy, int n)
+      {
+         int minx = int(sx) - n, maxx = int(sx) + n;
+         const int my = int(std::nearbyint(sy));
+         int miny = my - n, maxy = my + n;
+         if (minx < 0) minx = 0;
+         if (maxx > w) maxx = w;
+         if (miny < 0) miny = 0;
+         if (maxy > h) maxy = h;
+         const int inc = n / 2 + 1;
+         std::size_t c[4] = {0, 0, 0, 0};
+         std::size_t cnt = 0;
+         for (int y = miny; y < maxy; y += inc)
+            for (int x = minx; x < maxx; x += inc)
+            {
+               const std::uint32_t p = img[x + std::size_t(y) * stride];
+               c[0] += p >> 24; c[1] += (p >> 16) & 0xff; c[2] += (p >> 8) & 0xff; c[3] += p & 0xff;
+               ++cnt;
+            }
+         if (!cnt) return 0;
+         return std::uint32_t(c[0] / cnt) << 24 | std::uint32_t(c[1] / cnt) << 16
+              | std::uint32_t(c[2] / cnt) << 8 | std::uint32_t(c[3] / cnt);
+      }
+
+      inline float overlap(float a0, float a1, float b0, float b1)
+      {
+         return std::max(0.0f, std::min(a1, b1) - std::max(a0, b0));
+      }
+   }
+
+   void scale_image(std::uint32_t const* src, int sw, int sh, int sstride,
+                    float ax, float ay, float fx, float fy,
+                    std::uint32_t* dst, int dw, int dh)
+   {
+      if (sw <= 0 || sh <= 0 || ax <= 0 || ay <= 0) return;
+      if (ax == 1.0f && ay == 1.0f)
+      {
+         // 平行移動だけ: 整数画素へ丸めて写す (ThorVG の direct と同じ)
+         const int ox = int(std::nearbyint(fx)), oy = int(std::nearbyint(fy));
+         for (int y = 0; y < dh; ++y)
+         {
+            const int iy = y - oy;
+            if (iy < 0 || iy >= sh) continue;
+            for (int x = 0; x < dw; ++x)
+            {
+               const int ix = x - ox;
+               if (ix >= 0 && ix < sw) dst[std::size_t(y) * dw + x] = src[ix + std::size_t(iy) * sstride];
+            }
+         }
+         return;
+      }
+      const float scale = std::fabs(ax - ay) > 0.01f ? 1.0f : ax;
+      const bool down = scale < 0.5f;
+      int n = int(0.5f / scale);
+      if (n == 0) n = 1;
+      const float ix = 1.0f / ax, iy = 1.0f / ay;
+      const float rx0 = fx, rx1 = fx + sw * ax, ry0 = fy, ry1 = fy + sh * ay;
+      for (int y = 0; y < dh; ++y)
+      {
+         const float sy = (y - fy) * iy - 0.49f;
+         if (sy <= -0.5f || int(sy + 0.5f) >= sh) continue;
+         const float cy = overlap(float(y), float(y + 1), ry0, ry1);
+         if (cy <= 0) continue;
+         for (int x = 0; x < dw; ++x)
+         {
+            const float sx = (x - fx) * ix - 0.49f;
+            if (sx <= -0.5f || int(sx + 0.5f) >= sw) continue;
+            const float cov = overlap(float(x), float(x + 1), rx0, rx1) * cy;
+            if (cov <= 0) continue;
+            std::uint32_t c = down ? sample_down(src, sstride, sw, sh, sx, sy, n)
+                                   : sample_up(src, sstride, sw, sh, sx, sy);
+            const std::uint32_t a = std::uint32_t(cov * 255.0f + 0.5f);
+            if (a < 255) c = scale_argb(c, a);
+            dst[std::size_t(y) * dw + x] = c;
+         }
+      }
+   }
+
+   void draw_image_affine(soft_target const& t, soft_rect const& bounds,
+                          std::uint32_t const* src, int sw, int sh, int sstride,
+                          float i11, float i12, float i13, float i21, float i22, float i23,
+                          std::uint32_t ga)
+   {
+      if (sw <= 0 || sh <= 0 || !ga) return;
+      const int x0 = std::max({bounds.x0, t.clip.x0, 0}), x1 = std::min({bounds.x1, t.clip.x1, t.width});
+      const int y0 = std::max({bounds.y0, t.clip.y0, 0}), y1 = std::min({bounds.y1, t.clip.y1, t.height});
+      if (x0 >= x1 || y0 >= y1) return;
+      // 1 画素が画像の上で占める幅 (縁の薄め方と縮小の判定に使う)
+      const float fu = std::fabs(i11) + std::fabs(i12), fv = std::fabs(i21) + std::fabs(i22);
+      const float foot = std::max(std::sqrt(i11 * i11 + i21 * i21), std::sqrt(i12 * i12 + i22 * i22));
+      const bool down = foot > 2.0f;
+      int n = int(0.5f * foot);
+      if (n == 0) n = 1;
+      static thread_local std::vector<std::uint32_t> row;
+      row.resize(std::size_t(x1 - x0));
+      for (int y = y0; y < y1; ++y)
+      {
+         const float py = float(y) + 0.5f;
+         bool any = false;
+         for (int x = x0; x < x1; ++x)
+         {
+            const float px = float(x) + 0.5f;
+            const float u = i11 * px + i12 * py + i13, v = i21 * px + i22 * py + i23;
+            std::uint32_t c = 0;
+            // 縁: 画素の中心から画像の端までの距離を画素の幅で割って薄める
+            const float cu = std::clamp(std::min(u, sw - u) / fu + 0.5f, 0.0f, 1.0f);
+            const float cv = std::clamp(std::min(v, sh - v) / fv + 0.5f, 0.0f, 1.0f);
+            const float cov = cu * cv;
+            if (cov > 0.0f)
+            {
+               // 取る位置は画素の左上を写した点 (ThorVG と同じ)
+               const float su = u + 0.5f * (i11 + i12), sv = v + 0.5f * (i21 + i22);
+               c = down ? sample_down(src, sstride, sw, sh, su, sv, n)
+                        : sample_up(src, sstride, sw, sh, su, sv);
+               const std::uint32_t a = std::uint32_t(cov * 255.0f + 0.5f);
+               if (a < 255) c = scale_argb(c, a);
+               any |= c != 0;
+            }
+            row[std::size_t(x - x0)] = c;
+         }
+         if (any)
+            blend_premul_span(t.pixels + std::size_t(y) * t.stride + x0, row.data(), x1 - x0, ga);
+      }
+   }
+}}}

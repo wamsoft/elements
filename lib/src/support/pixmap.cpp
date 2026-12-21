@@ -57,49 +57,40 @@ namespace cycfi { namespace elements
          return nullptr;
       }
 
-      // Fallback: decode via stb_image (memory variant) and wrap as a
-      // tvg::Picture with ARGB8888 pixels. Returns nullptr on failure.
-      tvg::Picture* load_picture_via_stbi(
-         std::uint8_t const* data, std::size_t size,
-         int& out_w, int& out_h)
+      // ThorVG の PREMULTIPLY と同じ式 (ThorVG 経路と画素を揃える)
+      inline std::uint32_t premultiply(std::uint32_t c)
+      {
+         const std::uint32_t a = c >> 24;
+         if (a == 255) return c;
+         return (c & 0xff000000) + ((((c >> 8) & 0xff) * a) & 0xff00)
+              + ((((c & 0x00ff00ff) * a) >> 8) & 0x00ff00ff);
+      }
+
+      // Decode raster bytes with stb_image into premultiplied ARGB8888.
+      bool decode_via_stbi(std::uint8_t const* data, std::size_t size,
+                           std::vector<std::uint32_t>& out, int& out_w, int& out_h)
       {
          int w = 0, h = 0, comp = 0;
          uint8_t* src_data = stbi_load_from_memory(
             data, static_cast<int>(size), &w, &h, &comp, 4);
          if (!src_data)
-            return nullptr;
+            return false;
 
-         std::vector<uint32_t> tmp(std::size_t(w) * std::size_t(h));
-         uint32_t* dest = tmp.data();
-         for (int y = 0; y < h; ++y)
-         {
-            uint8_t* src = src_data + (std::size_t(y) * w * 4);
-            for (int x = 0; x < w; ++x)
-            {
-               uint8_t r = src[0], g = src[1], b = src[2], a = src[3];
-               *dest++ = (uint32_t(a) << 24) | (uint32_t(r) << 16) |
-                         (uint32_t(g) << 8) | uint32_t(b);
-               src += 4;
-            }
-         }
+         out.resize(std::size_t(w) * std::size_t(h));
+         uint32_t* dest = out.data();
+         uint8_t const* src = src_data;
+         for (std::size_t i = 0, n = out.size(); i < n; ++i, src += 4)
+            *dest++ = premultiply((uint32_t(src[3]) << 24) | (uint32_t(src[0]) << 16) |
+                                  (uint32_t(src[1]) << 8) | uint32_t(src[2]));
          stbi_image_free(src_data);
-
-         auto* pic = tvg::Picture::gen();
-         // stb_image returns *straight* (un-premultiplied) alpha. Declare the
-         // colorspace as the ...S (straight) variant so ThorVG premultiplies
-         // it before blending; using the premultiplied variant here makes the
-         // RawLoader mark it premultiplied=true and skip premultiplication,
-         // which corrupts every partial-alpha pixel (carry overflow → A=0).
-         if (!pic || pic->load(tmp.data(), w, h, tvg::ColorSpace::ARGB8888S,
-                /*copy=*/true) != tvg::Result::Success)
-         {
-            if (pic) tvg::Paint::rel(pic);
-            return nullptr;
-         }
-
          out_w = w;
          out_h = h;
-         return pic;
+         return true;
+      }
+
+      bool is_vector_ext(std::string const& ext)
+      {
+         return ext == "svg" || ext == "json" || ext == "lot";
       }
    }
 
@@ -108,21 +99,11 @@ namespace cycfi { namespace elements
     , _height(int(size.y))
     , _scale(scale_)
    {
-      // Create an empty (transparent) picture
+      // Empty (transparent) pixels
       if (_width > 0 && _height > 0)
-      {
-         std::vector<uint32_t> empty(_width * _height, 0);
-         auto* pic = tvg::Picture::gen();
-         if (pic && pic->load(empty.data(), _width, _height,
-               tvg::ColorSpace::ARGB8888, true) == tvg::Result::Success)
-         {
-            _picture = pic;
-         }
-         else if (pic)
-         {
-            tvg::Paint::rel(pic);
-         }
-      }
+         set_pixels(std::vector<std::uint32_t>(std::size_t(_width) * _height, 0u), _width, _height);
+      else
+         _width = _height = 0;
    }
 
    pixmap::pixmap(fs::path const& path, float scale_)
@@ -138,24 +119,23 @@ namespace cycfi { namespace elements
              raw->pixels.size() < std::size_t(raw->width) * std::size_t(raw->height))
             throw failed_to_load_pixmap{"Invalid raw image: " + name};
 
-         auto* pic = tvg::Picture::gen();
-         // A premultiplied buffer is never written by the renderer, so it is
-         // referenced (and kept alive by _raw). A straight-alpha buffer gets
-         // premultiplied in place on first draw, so it must be copied.
-         bool const ref = raw->premultiplied;
-         if (!pic || pic->load(raw->pixels.data(), raw->width, raw->height,
-               raw->premultiplied ? tvg::ColorSpace::ARGB8888
-                                  : tvg::ColorSpace::ARGB8888S,
-               /*copy=*/!ref) != tvg::Result::Success)
+         // Premultiplied pixels are referenced as they are (kept alive by
+         // _raw); straight-alpha ones are premultiplied into our own copy.
+         if (raw->premultiplied)
          {
-            if (pic) tvg::Paint::rel(pic);
-            throw failed_to_load_pixmap{"Failed to load raw image: " + name};
-         }
-         _width = raw->width;
-         _height = raw->height;
-         _picture = pic;
-         if (ref)
+            _width = raw->width;
+            _height = raw->height;
+            _px = raw->pixels.data();
             _raw = std::move(raw);
+         }
+         else
+         {
+            std::vector<std::uint32_t> px(raw->pixels.begin(),
+               raw->pixels.begin() + std::size_t(raw->width) * std::size_t(raw->height));
+            for (auto& c : px)
+               c = premultiply(c);
+            set_pixels(std::move(px), raw->width, raw->height);
+         }
          return;
       }
 
@@ -165,17 +145,21 @@ namespace cycfi { namespace elements
 
       std::string mime = lower_ext(path);
 
+      // Raster images are decoded into our own premultiplied pixels (no
+      // renderer involved); vector images (and raster formats stb_image does
+      // not know) stay as a ThorVG picture.
       int w = 0, h = 0;
-      if (auto* pic = load_picture_from_memory(bytes.data(), bytes.size(), mime, w, h))
+      if (!is_vector_ext(mime))
       {
-         _width = w;
-         _height = h;
-         _picture = pic;
-         return;
+         std::vector<std::uint32_t> px;
+         if (decode_via_stbi(bytes.data(), bytes.size(), px, w, h))
+         {
+            set_pixels(std::move(px), w, h);
+            return;
+         }
       }
 
-      // Fallback: stb_image (memory) → manual ARGB8888 conversion.
-      if (auto* pic = load_picture_via_stbi(bytes.data(), bytes.size(), w, h))
+      if (auto* pic = load_picture_from_memory(bytes.data(), bytes.size(), mime, w, h))
       {
          _width = w;
          _height = h;
@@ -228,6 +212,38 @@ namespace cycfi { namespace elements
       }
       // Only after the picture is gone: it may reference these pixels.
       _raw.reset();
+      _own.reset();
+      _px = nullptr;
+   }
+
+   tvg::Picture* pixmap::picture() const
+   {
+      if (!_picture && _px && _width > 0 && _height > 0)
+      {
+         // Premultiplied pixels are never written by the renderer: reference them.
+         auto* pic = tvg::Picture::gen();
+         if (pic && pic->load(const_cast<std::uint32_t*>(_px), _width, _height,
+               tvg::ColorSpace::ARGB8888, /*copy=*/false) == tvg::Result::Success)
+            _picture = pic;
+         else if (pic)
+            tvg::Paint::rel(pic);
+      }
+      return _picture;
+   }
+
+   std::shared_ptr<void const> pixmap::pixel_owner() const
+   {
+      if (_own) return _own;
+      return _raw;
+   }
+
+   void pixmap::set_pixels(std::vector<std::uint32_t>&& px, int w, int h)
+   {
+      release_picture();
+      _own = std::make_shared<std::vector<std::uint32_t>>(std::move(px));
+      _px = _own->data();
+      _width = w;
+      _height = h;
    }
 
    void pixmap::set_picture(tvg::Picture* pic)
@@ -259,26 +275,37 @@ namespace cycfi { namespace elements
       if (_width <= 0 || _height <= 0)
          return;
 
-      _buffer.resize(_width * _height, 0);
-      _canvas = tvg::SwCanvas::gen();
-      if (!_canvas)
-         return;
+      _buffer.resize(std::size_t(_width) * _height, 0);
 
-      _canvas->target(_buffer.data(), _width, _width, _height, tvg::ColorSpace::ARGB8888);
-
-      // Render existing picture content into buffer
-      if (pm._picture)
+      // Start from the existing content
+      if (pm._px)
+         std::copy(pm._px, pm._px + _buffer.size(), _buffer.begin());
+      else if (auto* pic = pm.picture())
       {
-         auto* dup = pm._picture->duplicate();
-         if (dup)
+         if (auto* cv = canvas())
          {
-            _canvas->add(dup);
-            _canvas->update();
-            _canvas->draw(true);
-            _canvas->sync();
-            _canvas->remove();
+            if (auto* dup = pic->duplicate())
+            {
+               cv->add(dup);
+               cv->update();
+               cv->draw(true);
+               cv->sync();
+               cv->remove();
+            }
          }
       }
+   }
+
+   tvg::SwCanvas* pixmap_context::canvas() const
+   {
+      if (!_canvas && !_buffer.empty())
+      {
+         _canvas = tvg::SwCanvas::gen();
+         if (_canvas)
+            _canvas->target(const_cast<uint32_t*>(_buffer.data()), _width, _width, _height,
+                            tvg::ColorSpace::ARGB8888);
+      }
+      return _canvas;
    }
 
    pixmap_context::~pixmap_context()
@@ -325,25 +352,18 @@ namespace cycfi { namespace elements
 
    void pixmap_context::flush()
    {
-      if (!_target || !_canvas || _buffer.empty())
+      if (!_target || _buffer.empty())
          return;
 
-      // Finalize any pending drawing
-      _canvas->update();
-      _canvas->draw(true);
-      _canvas->sync();
+      // Finalize any pending drawing made through canvas()
+      if (_canvas)
+      {
+         _canvas->update();
+         _canvas->draw(false);
+         _canvas->sync();
+      }
 
-      // Create new Picture from the buffer
-      auto* pic = tvg::Picture::gen();
-      if (pic && pic->load(_buffer.data(), _width, _height,
-            tvg::ColorSpace::ARGB8888, true) == tvg::Result::Success)
-      {
-         _target->set_picture(pic);
-      }
-      else if (pic)
-      {
-         tvg::Paint::rel(pic);
-      }
+      _target->set_pixels(std::vector<uint32_t>(_buffer), _width, _height);
 
       // Clear state to prevent double-flush
       _target = nullptr;

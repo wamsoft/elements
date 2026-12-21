@@ -48,18 +48,29 @@ namespace cycfi { namespace elements
       int               pixel_width() const  { return _width; }
       int               pixel_height() const { return _height; }
 
+      // Premultiplied ARGB8888 pixels (pixel_width() x pixel_height(), packed),
+      // or null for a pixmap that only exists as a vector picture (SVG).
+      std::uint32_t const* pixels() const { return _px; }
+      // Keeps pixels() alive (for caches keyed by the pixel address)
+      std::shared_ptr<void const> pixel_owner() const;
+
    private:
 
       friend class canvas;
       friend class pixmap_context;
 
-      tvg::Picture*     picture() const { return _picture; }
+      // The ThorVG picture for the ThorVG drawing path. Raster pixmaps create it
+      // lazily over pixels() (no copy); vector pixmaps (SVG) hold one from load.
+      tvg::Picture*     picture() const;
       void              release_picture();
       void              set_picture(tvg::Picture* pic);
+      void              set_pixels(std::vector<std::uint32_t>&& px, int w, int h);
 
-      tvg::Picture*     _picture = nullptr;
-      // Host pixels referenced by _picture (see raw_image); empty otherwise.
+      mutable tvg::Picture* _picture = nullptr;
+      // Pixels: owned (_own) or host-provided premultiplied ones (_raw).
+      std::shared_ptr<std::vector<std::uint32_t>> _own;
       std::shared_ptr<raw_image const> _raw;
+      std::uint32_t const* _px = nullptr;
       int               _width = 0;
       int               _height = 0;
       float             _scale = 1.0f;
@@ -82,7 +93,8 @@ namespace cycfi { namespace elements
 
       pixmap_context&   operator=(pixmap_context&& rhs) noexcept;
 
-      tvg::SwCanvas*    canvas() const { return _canvas; }
+      // ThorVG canvas over buffer(), created on first use
+      tvg::SwCanvas*    canvas() const;
       uint32_t*         buffer() const { return const_cast<uint32_t*>(_buffer.data()); }
       int               width() const  { return _width; }
       int               height() const { return _height; }
@@ -95,7 +107,7 @@ namespace cycfi { namespace elements
 
       pixmap*              _target = nullptr;
       std::vector<uint32_t> _buffer;
-      tvg::SwCanvas*       _canvas = nullptr;
+      mutable tvg::SwCanvas* _canvas = nullptr;
       int                  _width = 0;
       int                  _height = 0;
    };
@@ -105,12 +117,15 @@ namespace cycfi { namespace elements
    ////////////////////////////////////////////////////////////////////////////
    inline pixmap::pixmap(pixmap&& rhs)
     : _picture(rhs._picture)
+    , _own(std::move(rhs._own))
     , _raw(std::move(rhs._raw))
+    , _px(rhs._px)
     , _width(rhs._width)
     , _height(rhs._height)
     , _scale(rhs._scale)
    {
       rhs._picture = nullptr;
+      rhs._px = nullptr;
       rhs._width = 0;
       rhs._height = 0;
    }
@@ -121,11 +136,14 @@ namespace cycfi { namespace elements
       {
          release_picture();
          _picture = rhs._picture;
+         _own = std::move(rhs._own);
          _raw = std::move(rhs._raw);
+         _px = rhs._px;
          _width = rhs._width;
          _height = rhs._height;
          _scale = rhs._scale;
          rhs._picture = nullptr;
+         rhs._px = nullptr;
          rhs._width = 0;
          rhs._height = 0;
       }

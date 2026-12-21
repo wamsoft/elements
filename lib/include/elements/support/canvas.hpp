@@ -408,7 +408,7 @@ namespace cycfi { namespace elements
       bool                          _clr_pending = false;
       void                          resolve_clear();
       bool                          soft_draw(bool stroke);
-      bool                          draw_picture_direct(tvg::Picture* base, float scale, elements::rect src, elements::rect dest);
+      bool                          draw_picture_direct(pixmap const& pm, elements::rect src, elements::rect dest);
       static std::uint64_t          _flush_gen;
 
       // Text backend (static, shared across all canvas instances)
