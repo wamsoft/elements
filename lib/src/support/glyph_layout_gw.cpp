@@ -40,6 +40,7 @@ namespace cycfi { namespace elements
          float          descent = 0;    // font units, positive
          float          height = 0;     // font units
          bool           variable = false;   // fvar あり (bridge->isVariable)
+         std::string    family;             // 埋め込みのファミリ名 (bridge->faceFamily)
       };
 
       struct gw_state
@@ -80,6 +81,9 @@ namespace cycfi { namespace elements
          face.height = float(b->height(b->ctx, handle));
          // isVariable は後付けメンバ: 旧ホストでは NULL (= 不明 → 非可変扱い)
          face.variable = b->isVariable && b->isVariable(b->ctx, handle) != 0;
+         if (b->faceFamily)
+            if (char const* fam = b->faceFamily(b->ctx, handle))
+               face.family = fam;
          auto& gw = get_gw();
          gw.faces[key] = face;
          return true;
@@ -400,6 +404,12 @@ namespace cycfi { namespace elements
       {
          auto const* f = find_face(key);
          return f && f->variable;
+      }
+
+      std::string family_name(std::string const& key) override
+      {
+         auto const* f = find_face(key);
+         return f ? f->family : std::string();
       }
    };
 

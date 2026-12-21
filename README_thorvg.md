@@ -36,6 +36,8 @@ Text rendering goes through the `text_backend` interface (`text_backend.hpp`). T
 
 Text shaping and font metrics go through the `glyph_layout_backend` and `font_backend` interfaces (`glyph_utils.hpp`). The shipped implementation uses HarfBuzz `hb_shape()` + `FT_Face` metrics directly (`glyph_layout_ft.cpp`).
 
+A host that owns a font engine can replace both with `set_font_backend()` / `set_glyph_layout_backend()` before the first font is registered. `font_backend::family_name()` lets such a backend report a font's embedded family name; `register_font` uses it for the family alias and asks ThorVG (`tvg::Text::info`) only when it returns empty. Together with a `text_backend` whose `measure_text` / `measure_font` come from the same engine, measuring and layout then no longer depend on ThorVG (ThorVG is still used for whatever the text backend hands back to it).
+
 ### Multilingual Text (ThorVG FT Loader)
 
 ThorVG is built with the fork's **FreeType + HarfBuzz text loader** (`TVG_LOADER_FT=ON`) instead of the built-in minimal TTF reader (`TVG_LOADER_TTF=OFF`). This adds:

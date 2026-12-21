@@ -83,6 +83,12 @@ namespace cycfi { namespace elements
       // a family that has both static and variable registrations. Backends
       // that cannot tell return false.
       virtual bool is_variable(std::string const& /*key*/) { return false; }
+
+      // The embedded family name of a registered font (typographic family
+      // preferred), or empty when the backend cannot tell. register_font
+      // exposes it as an alias in the font map. When empty, the renderer's
+      // own font loader is asked instead.
+      virtual std::string family_name(std::string const& /*key*/) { return {}; }
    };
 
    ////////////////////////////////////////////////////////////////////////////

@@ -350,8 +350,14 @@ namespace cycfi { namespace elements
       // Query the font that was just registered into ThorVG and return its
       // embedded family name (from the OTF/TTF name table). Empty if ThorVG
       // could not extract a name. Helper for both register_font variants.
-      std::string query_embedded_family(std::string const& thorvg_key)
+      std::string query_embedded_family(std::string const& thorvg_key,
+                                        std::string const& backend_key)
       {
+         // The font backend may know the name already (it opened the face);
+         // ask it first so the renderer's loader is only a fallback.
+         auto name = get_font_backend()->family_name(backend_key);
+         if (!name.empty())
+            return name;
          tvg::TextInfo tinfo{};
          if (tvg::Text::info(thorvg_key.c_str(), tinfo) == tvg::Result::Success
              && tinfo.family && *tinfo.family)
@@ -426,7 +432,7 @@ namespace cycfi { namespace elements
          return {};
 
       auto thorvg_name = stem_from_path(file);
-      auto embedded = query_embedded_family(thorvg_name);
+      auto embedded = query_embedded_family(thorvg_name, file);
       if (!embedded.empty() && embedded != family)
          add_family_alias(embedded, file, weight, slant, stretch, variable);
       if (thorvg_name != family)
@@ -466,10 +472,15 @@ namespace cycfi { namespace elements
          "ttf",
          /*copy=*/true);
 
-      // Ask ThorVG for the font's embedded family name. If it's different
-      // from the caller-supplied family, also expose it as a font_map alias
-      // so lookups by either name resolve.
-      auto embedded = query_embedded_family(thorvg_name);
+      // FreeType side uses the original file string as the cache key, to
+      // match glyph_layout_ft.cpp's get_face(f.file()) lookup.
+      get_font_backend()->initialize();
+      get_font_backend()->register_font_buffer(file, bytes.data(), bytes.size());
+
+      // Ask the backend (else ThorVG) for the font's embedded family name. If
+      // it's different from the caller-supplied family, also expose it as a
+      // font_map alias so lookups by either name resolve.
+      auto embedded = query_embedded_family(thorvg_name, file);
       if (!embedded.empty() && embedded != family)
          add_family_alias(embedded, file, weight, slant, stretch, variable);
 
@@ -477,11 +488,6 @@ namespace cycfi { namespace elements
       // やすい) でも font_descr から引けるよう alias 登録する。
       if (thorvg_name != family)
          add_family_alias(thorvg_name, file, weight, slant, stretch, variable);
-
-      // FreeType side uses the original file string as the cache key, to
-      // match glyph_layout_ft.cpp's get_face(f.file()) lookup.
-      get_font_backend()->initialize();
-      get_font_backend()->register_font_buffer(file, bytes.data(), bytes.size());
 
       return embedded;
 #endif // ELEMENTS_TVG_GW
@@ -533,22 +539,23 @@ namespace cycfi { namespace elements
          "ttf",
          /*copy=*/true);
 
-      // Ask ThorVG for the embedded family name. If different from the
-      // caller-supplied family, also expose it as a font_map alias. The alias
-      // keeps entry.file == key so the FreeType backend lookup stays consistent.
-      auto embedded = query_embedded_family(thorvg_name);
+      // Register with the active font backend (FreeType etc.). The backend
+      // takes its own copy of the buffer. FreeType side uses the raw `key` as
+      // the cache key, to match glyph_layout's get_face(f.file() == key) lookup.
+      get_font_backend()->initialize();
+      get_font_backend()->register_font_buffer(key, data, size);
+
+      // Ask the backend (else ThorVG) for the embedded family name. If
+      // different from the caller-supplied family, also expose it as a
+      // font_map alias. The alias keeps entry.file == key so the backend
+      // lookup stays consistent.
+      auto embedded = query_embedded_family(thorvg_name, key);
       if (!embedded.empty() && embedded != family)
          add_family_alias(embedded, key, weight, slant, stretch, variable);
 
       // stem 名でも font_descr から引けるよう alias (register_font と同様)。
       if (thorvg_name != family)
          add_family_alias(thorvg_name, key, weight, slant, stretch, variable);
-
-      // Register with the active font backend (FreeType etc.). The backend
-      // takes its own copy of the buffer. FreeType side uses the raw `key` as
-      // the cache key, to match glyph_layout's get_face(f.file() == key) lookup.
-      get_font_backend()->initialize();
-      get_font_backend()->register_font_buffer(key, data, size);
 
       return embedded;
    }
