@@ -4,9 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Elements is a lightweight C++ GUI library originally by Joel de Guzman (cycfi). This fork has been **ported from Cairo to ThorVG** for rendering, with pluggable text/glyph backends.
+Elements is a lightweight C++ GUI library originally by Joel de Guzman (cycfi). This fork has been **ported from Cairo to ThorVG** for rendering, with pluggable text/glyph backends, and can also be built **without ThorVG** (`-DELEMENTS_USE_THORVG=OFF`).
 
-**Current state:** Cairo 依存を完全除去。描画は ThorVG、テキスト描画は ThorVG (`tvg::Text`)、グリフレイアウトは FreeType + HarfBuzz 直結。ホスト層は Win32 と SDL3 の 2 系統。
+**Current state:** Cairo 依存を完全除去。描画の組み方は 2 通り:
+
+- **ThorVG 入り (ライブラリ単体の既定)**: 描画は ThorVG、テキスト描画は ThorVG (`tvg::Text`)、グリフレイアウトは FreeType + HarfBuzz 直結。
+- **ThorVG 無し** (`ELEMENTS_USE_THORVG=OFF`): 図形と画像は自前の CPU ラスタ (`soft_raster`)、文字・グリフレイアウト・フォントはホストが差し込むバックエンド (`set_text_backend` / `set_glyph_layout_backend` / `set_font_backend`)。SVG はホストが登録する `vector_image_rasterizer` があるときだけ。詳細は下の «Dependencies» の «Building without ThorVG»。
+
+どちらの組み方でも、GPU で描くホストは描画命令を `render_sink` で受け取れる (下の «Render Sink»)。ホスト層は Win32 と SDL3 の 2 系統。以下の «Rendering Pipeline» / «ThorVG-Specific Quirks» などは ThorVG 入りの組み方の話。
 
 ## Build Commands
 
