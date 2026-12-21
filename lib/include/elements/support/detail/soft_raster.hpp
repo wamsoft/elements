@@ -73,6 +73,20 @@ namespace cycfi::elements::detail
 
       // 放射の位置 (user 座標)。どの円にも乗らない点は 0
       float radial_t(float ux, float uy) const;
+
+      // device 座標 (x, y) (画素の中心なら +0.5) の色 (前乗算 ARGB)
+      std::uint32_t at(float x, float y) const
+      {
+         float tv;
+         if (radial)
+            tv = radial_t(i11 * x + i12 * y + i13, i21 * x + i22 * y + i23);
+         else
+            tv = gx * x + gy * y + g0;
+         const int i = tv <= 0.0f ? 0 : tv >= 1.0f ? 255 : int(tv * 255.0f + 0.5f);
+         return lut[i];
+      }
+
+      std::vector<float> key;   // 色表を作ったときの止めと不透明度 (同じなら作り直さない)
    };
 
    class soft_raster

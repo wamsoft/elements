@@ -497,6 +497,90 @@ namespace cycfi { namespace elements
       return true;
    }
 
+   bool canvas::soft_gradient_style(bool stroke, detail::soft_gradient& g) const
+   {
+      auto const& style = stroke ? _state.stroke_style_data : _state.fill_style_data;
+      auto const* gd = std::get_if<gradient_data>(&style);
+      if (!gd || gd->stops.empty())
+         return false;
+      auto to8 = [](float v) { return std::uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+      const tvg::Matrix inv = invert(_state.matrix);
+      if (gd->is_linear)
+      {
+         // 線形: 位置 t は user 空間で start→end へ射影した割合。device 画素からは
+         // 逆行列で user へ戻すので、t は device 座標の 1 次式になる
+         const float dx = gd->end.x - gd->start.x, dy = gd->end.y - gd->start.y;
+         const float l2 = dx * dx + dy * dy;
+         if (l2 <= 0)
+            return false;
+         g.radial = false;
+         g.gx = (inv.e11 * dx + inv.e21 * dy) / l2;
+         g.gy = (inv.e12 * dx + inv.e22 * dy) / l2;
+         g.g0 = ((inv.e13 - gd->start.x) * dx + (inv.e23 - gd->start.y) * dy) / l2;
+         if (std::fabs(g.gx) < 1e-9f) g.gx = 0.0f;
+      }
+      else
+      {
+         // 放射: ThorVG と同じく c2 / c2_radius が外側の円、c1 / c1_radius が焦点の円
+         if (gd->c2_radius <= 0)
+            return false;
+         g.radial = true;
+         g.i11 = inv.e11; g.i12 = inv.e12; g.i13 = inv.e13;
+         g.i21 = inv.e21; g.i22 = inv.e22; g.i23 = inv.e23;
+         g.cx = gd->c2.x; g.cy = gd->c2.y; g.r = gd->c2_radius;
+         g.fx = gd->c1.x; g.fy = gd->c1.y; g.fr = std::max(0.0f, gd->c1_radius);
+      }
+      // 色表: 止めの間を straight の RGBA で補間し、不透明度を掛けて前乗算 (端は延長)
+      auto const& stops = gd->stops;
+      const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
+      // 同じ止めと不透明度なら前回の色表をそのまま使う (UI では同じグラデーションを繰り返し塗る)
+      auto& lut_key = g.key;
+      std::size_t key_n = 0;
+      auto key_put = [&](float v) {
+         if (key_n < lut_key.size() && lut_key[key_n] == v) { ++key_n; return true; }
+         if (key_n < lut_key.size()) lut_key.resize(key_n);
+         lut_key.push_back(v);
+         ++key_n;
+         return false;
+      };
+      bool same = key_put(ga);
+      for (auto const& st : stops)
+      {
+         same &= key_put(st.offset);
+         same &= key_put(st.color.red);
+         same &= key_put(st.color.green);
+         same &= key_put(st.color.blue);
+         same &= key_put(st.color.alpha);
+      }
+      same &= key_n == lut_key.size();
+      lut_key.resize(key_n);
+      std::size_t si = 0;
+      for (int i = 0; !same && i < 256; ++i)
+      {
+         const float tv = float(i) / 255.0f;
+         while (si + 1 < stops.size() && stops[si + 1].offset <= tv) ++si;
+         color col = stops[si].color;
+         if (tv <= stops.front().offset)
+            col = stops.front().color;
+         else if (si + 1 < stops.size())
+         {
+            auto const& s0 = stops[si];
+            auto const& s1 = stops[si + 1];
+            const float span = s1.offset - s0.offset;
+            const float f = span > 0 ? (tv - s0.offset) / span : 0.0f;
+            col = color{s0.color.red + (s1.color.red - s0.color.red) * f,
+                        s0.color.green + (s1.color.green - s0.color.green) * f,
+                        s0.color.blue + (s1.color.blue - s0.color.blue) * f,
+                        s0.color.alpha + (s1.color.alpha - s0.color.alpha) * f};
+         }
+         const std::uint32_t a8 = to8(col.alpha * ga);
+         g.lut[i] = (a8 << 24) | ((std::uint32_t(to8(col.red)) * a8 + 127) / 255 << 16)
+                  | ((std::uint32_t(to8(col.green)) * a8 + 127) / 255 << 8)
+                  | ((std::uint32_t(to8(col.blue)) * a8 + 127) / 255);
+      }
+      return true;
+   }
+
    bool canvas::soft_draw(bool stroke)
    {
       auto const& style = stroke ? _state.stroke_style_data : _state.fill_style_data;
@@ -539,80 +623,8 @@ namespace cycfi { namespace elements
       if (gd)
       {
          static detail::soft_gradient g;
-         const tvg::Matrix inv = invert(_state.matrix);
-         if (gd->is_linear)
-         {
-            // 線形: 位置 t は user 空間で start→end へ射影した割合。device 画素からは
-            // 逆行列で user へ戻すので、t は device 座標の 1 次式になる
-            const float dx = gd->end.x - gd->start.x, dy = gd->end.y - gd->start.y;
-            const float l2 = dx * dx + dy * dy;
-            if (l2 <= 0)
-               return false;
-            g.radial = false;
-            g.gx = (inv.e11 * dx + inv.e21 * dy) / l2;
-            g.gy = (inv.e12 * dx + inv.e22 * dy) / l2;
-            g.g0 = ((inv.e13 - gd->start.x) * dx + (inv.e23 - gd->start.y) * dy) / l2;
-            if (std::fabs(g.gx) < 1e-9f) g.gx = 0.0f;
-         }
-         else
-         {
-            // 放射: ThorVG と同じく c2 / c2_radius が外側の円、c1 / c1_radius が焦点の円
-            if (gd->c2_radius <= 0)
-               return false;
-            g.radial = true;
-            g.i11 = inv.e11; g.i12 = inv.e12; g.i13 = inv.e13;
-            g.i21 = inv.e21; g.i22 = inv.e22; g.i23 = inv.e23;
-            g.cx = gd->c2.x; g.cy = gd->c2.y; g.r = gd->c2_radius;
-            g.fx = gd->c1.x; g.fy = gd->c1.y; g.fr = std::max(0.0f, gd->c1_radius);
-         }
-         // 色表: 止めの間を straight の RGBA で補間し、不透明度を掛けて前乗算 (端は延長)
-         auto const& stops = gd->stops;
-         const float ga = std::clamp(_state.global_alpha, 0.0f, 1.0f);
-         // 同じ止めと不透明度なら前回の色表をそのまま使う (UI では同じグラデーションを繰り返し塗る)
-         static std::vector<float> lut_key;
-         std::size_t key_n = 0;
-         auto key_put = [&](float v) {
-            if (key_n < lut_key.size() && lut_key[key_n] == v) { ++key_n; return true; }
-            if (key_n < lut_key.size()) lut_key.resize(key_n);
-            lut_key.push_back(v);
-            ++key_n;
+         if (!soft_gradient_style(stroke, g))
             return false;
-         };
-         bool same = key_put(ga);
-         for (auto const& st : stops)
-         {
-            same &= key_put(st.offset);
-            same &= key_put(st.color.red);
-            same &= key_put(st.color.green);
-            same &= key_put(st.color.blue);
-            same &= key_put(st.color.alpha);
-         }
-         same &= key_n == lut_key.size();
-         lut_key.resize(key_n);
-         std::size_t si = 0;
-         for (int i = 0; !same && i < 256; ++i)
-         {
-            const float tv = float(i) / 255.0f;
-            while (si + 1 < stops.size() && stops[si + 1].offset <= tv) ++si;
-            color col = stops[si].color;
-            if (tv <= stops.front().offset)
-               col = stops.front().color;
-            else if (si + 1 < stops.size())
-            {
-               auto const& s0 = stops[si];
-               auto const& s1 = stops[si + 1];
-               const float span = s1.offset - s0.offset;
-               const float f = span > 0 ? (tv - s0.offset) / span : 0.0f;
-               col = color{s0.color.red + (s1.color.red - s0.color.red) * f,
-                           s0.color.green + (s1.color.green - s0.color.green) * f,
-                           s0.color.blue + (s1.color.blue - s0.color.blue) * f,
-                           s0.color.alpha + (s1.color.alpha - s0.color.alpha) * f};
-            }
-            const std::uint32_t a8 = to8(col.alpha * ga);
-            g.lut[i] = (a8 << 24) | ((std::uint32_t(to8(col.red)) * a8 + 127) / 255 << 16)
-                     | ((std::uint32_t(to8(col.green)) * a8 + 127) / 255 << 8)
-                     | ((std::uint32_t(to8(col.blue)) * a8 + 127) / 255);
-         }
          if (stroke)
             rs.stroke(t, _path_cmds.data(), _path_cmds.size(), _path_pts.data(), _path_pts.size(),
                       _state.matrix, _state.line_width_val, g);

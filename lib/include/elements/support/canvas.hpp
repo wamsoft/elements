@@ -26,7 +26,7 @@
 
 namespace cycfi { namespace elements
 {
-   namespace detail { struct soft_target; struct soft_rect; }
+   namespace detail { struct soft_target; struct soft_rect; struct soft_gradient; }
 
    class canvas
    {
@@ -80,6 +80,11 @@ namespace cycfi { namespace elements
       // その範囲のクリアを必ず済ませる。単色の fill だけが使う)。
       bool              begin_direct(detail::soft_target& out, detail::soft_rect const* bounds = nullptr,
                                      bool take_clear = false);
+
+      // 今の塗り (stroke = false) または線 (true) のスタイルがグラデーションなら、device 画素で
+      // 引ける形 (全体の不透明度込み) にして true。単色や空のときは false。文字など、図形以外を
+      // 直接塗る側がグラデーションを掛けるのに使う。
+      bool              soft_gradient_style(bool stroke, detail::soft_gradient& g) const;
 
       // Add a paint to the current batch and mark it pending, so it is drawn
       // by the next flush together with the shapes around it (draw order =
