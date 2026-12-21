@@ -889,7 +889,7 @@ bool overlay_session::start(const std::string& json_utf8,
 		return false;
 	}
 
-	// ランタイム (ThorVG + フォント) 初期化を保証。
+	// ランタイム初期化を保証 (ThorVG 入りのビルドでは ThorVG も)。
 	if (!init()) return false;
 
 	// JSON 解析 + イベント callback で値収集
@@ -1836,7 +1836,7 @@ bool overlay_session::render_to_buffer_impl(std::uint32_t* pixel_buffer,
 		// 矩形と 1 回の書き込みにまとめる (それ以外ではその場でクリア)
 		cnv.defer_clear(cl, ct, cr, cb);
 		if (partial) {
-			// (1) ラスタ範囲そのものを矩形へ狭める (ThorVG Canvas::viewport)。
+			// (1) ラスタ範囲そのものを矩形へ狭める (canvas::viewport)。
 			//     canvas::clip() と違いシェイプ毎の clip 図形生成が要らない。
 			//     クリア矩形と同一領域なので「クリア → 範囲内だけ再描画」が
 			//     矩形内で完結し、 半透明背景でも二重合成にならない。

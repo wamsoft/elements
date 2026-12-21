@@ -1,9 +1,10 @@
 //---------------------------------------------------------------------------
-// elements_modal: ThorVG 初期化のみを管理する。
+// elements_modal: ランタイムの初期化と後始末を管理する (ThorVG 入りのビルド
+// = ELEMENTS_USE_THORVG では ThorVG の初期化・終了もここ)。
 //
 // フォント登録 (load_fonts_from_directory / register_font / Storages 経由など)
 // は呼出側 (吉里吉里本体や hello_modal 例) の責務とする。 ライブラリ内部で
-// フォルダ走査や std::filesystem 依存を持たない方針 — 組み込み環境 (NX 等)
+// フォルダ走査や std::filesystem 依存を持たない方針 — 組み込み環境 (家庭用機等)
 // で filesystem が無いケースや、 ホスト側が独自の VFS / Storages を持って
 // いるケースに合わせるため。
 //---------------------------------------------------------------------------
@@ -28,14 +29,14 @@ namespace elements_modal {
 namespace {
 
 std::mutex s_init_mutex;
-bool s_tvg_initialized = false;
+bool s_initialized = false;
 
-bool ensure_tvg_inited()
+bool ensure_runtime_inited()
 {
 #if !ELEMENTS_USE_THORVG
-	return true;   // ThorVG 無しのビルド: 畳む物が無い
+	return true;   // ThorVG 無しのビルド: 立てる物が無い
 #endif
-	if (s_tvg_initialized) return true;
+	if (s_initialized) return true;
 	auto threads = std::max<unsigned>(1, std::thread::hardware_concurrency() - 1);
 #if ELEMENTS_USE_THORVG
 	if (tvg::Initializer::init(threads) != tvg::Result::Success) {
@@ -45,7 +46,7 @@ bool ensure_tvg_inited()
 #else
 	(void)threads;
 #endif
-	s_tvg_initialized = true;
+	s_initialized = true;
 	return true;
 }
 
@@ -54,26 +55,26 @@ bool ensure_tvg_inited()
 bool init(const std::string& /*font_directory*/, bool /*load_default_fonts*/)
 {
 	std::lock_guard<std::mutex> lock(s_init_mutex);
-	return ensure_tvg_inited();
+	return ensure_runtime_inited();
 }
 
 void shutdown()
 {
 	std::lock_guard<std::mutex> lock(s_init_mutex);
-	// ThorVG を畳む前にアトラスの pixmap を手放す。 残したままだと静的
-	// デストラクタが «終了済みの ThorVG» を叩いて落ちる (json_layout.h の
-	// release_atlas_resources 参照)。
+	// アトラスの pixmap を手放す。 ThorVG 入りのビルドでは、 ThorVG を畳んだ後まで
+	// 残すと静的デストラクタが «終了済みの ThorVG» を叩いて落ちる (json_layout.h の
+	// release_atlas_resources 参照)。 ThorVG 無しのビルドでもキャッシュの掃除として呼ぶ。
 	release_atlas_resources();
-	// 測定用 scratch canvas も捨てる。 生きていると SwRenderer::term() が
+	// 測定用 scratch canvas も捨てる。 ThorVG 入りのビルドでは、 生きていると SwRenderer::term() が
 	// 弾かれ、 Initializer::term() が LoaderMgr::term() の手前で早期 return
 	// する → フォントローダが ThorVG の静的リストに残り、 atexit で破棄済みの
 	// フォントマネージャを触って落ちる。
 	cycfi::elements::detail::release_shared_scratch();
-	if (s_tvg_initialized) {
+	if (s_initialized) {
 #if ELEMENTS_USE_THORVG
 		tvg::Initializer::term();
 #endif
-		s_tvg_initialized = false;
+		s_initialized = false;
 	}
 }
 

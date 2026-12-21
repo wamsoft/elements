@@ -238,10 +238,10 @@ struct parsed_layout
 	input_action_config actions;
 };
 
-//! @brief アトラス由来の pixmap をすべて手放す。 shutdown() が
-//!        tvg::Initializer::term() の **前** に呼ぶ。
+//! @brief アトラス由来の pixmap をすべて手放す。 shutdown() が呼ぶ
+//!        (ThorVG 入りのビルドでは tvg::Initializer::term() の **前**)。
 //!
-//!        pixmap は ThorVG の Picture を握っているので、 term() の後まで
+//!        そのビルドでは pixmap が ThorVG の Picture を握っているので、 term() の後まで
 //!        生きていると静的デストラクタが «終了済みの ThorVG» を叩いて落ちる。
 //!        アトラスのキャッシュはプロセス終了まで残る作りなので、 これを
 //!        呼ばないとまさにそれが起きる (出力を書いた後の終了処理で、

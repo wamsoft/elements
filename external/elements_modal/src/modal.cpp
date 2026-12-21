@@ -1,7 +1,7 @@
 //---------------------------------------------------------------------------
 // elements_modal: 独立 SDL_Window 経由のモーダル実行
 //
-// 純粋 SDL3 + cycfi::elements + ThorVG ベース。 JSON parse + view 構築 →
+// 純粋 SDL3 + cycfi::elements ベース (ThorVG はビルド設定で任意)。 JSON parse + view 構築 →
 // 内容サイズで SDL_Window 生成 → ループで描画 + 入力を Elements に流す。
 // close_on_click=true な button click または ESC で終了。
 //---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ bool run_modal(const std::string& json_utf8,
 		return false;
 	}
 
-	// ランタイム (ThorVG + フォント) 初期化。 重複呼出は no-op。
+	// ランタイム初期化 (ThorVG 入りのビルドでは ThorVG も)。 重複呼出は no-op。
 	if (!init(cfg.font_directory)) {
 		return false;
 	}

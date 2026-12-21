@@ -842,10 +842,10 @@ ce::pixmap_ptr atlas_cache_get(const std::string& key,
 	return pm;
 }
 
-// アトラス由来の pixmap をすべて手放す。 shutdown() が
-// tvg::Initializer::term() を呼ぶ **前** に呼ぶこと。
+// アトラス由来の pixmap をすべて手放す。 shutdown() が呼ぶ。 ThorVG 入りの
+// ビルドでは tvg::Initializer::term() の **前** に呼ぶこと。
 //
-// pixmap は ThorVG の Picture を握っているので、 term() の後まで生きていると
+// そのビルドでは pixmap が ThorVG の Picture を握っているので、 term() の後まで生きていると
 // 静的デストラクタが «終了済みの ThorVG» を叩いて落ちる。 キャッシュは
 // プロセス終了まで残る作りなので、 まさにそれが起きていた
 // (出力を書いた後の終了処理で、 実行ごとに落ちたり落ちなかったりする形。
@@ -1027,7 +1027,7 @@ std::vector<std::string> split_font_families(const std::string& s)
 
 // families の **各** トークンへ可変フォント軸 ("wght=700" 等) を足す。
 // 軸はファミリ名のサフィックスとして運ばれ、 解決先ファイルへ付いたまま
-// 計測 (glyph_layout) と描画 (ThorVG) の両方へ届く。
+// 計測 (glyph_layout) と描画 (文字の描画の受け持ち) の両方へ届く。
 //   replace=false … 同じタグを既に持つトークンは触らない (その場で書かれた
 //                   より具体的な指定を残す)
 //   replace=true  … 同じタグの既存値を置き換える (テーマ既定から引き継いだ
@@ -3039,7 +3039,7 @@ private:
 //
 // "flatten": true を付けると、 子を一度オフスクリーンの pixmap へ描いてから
 // 1 枚の画像として描き戻す。 canvas::draw(pixmap, ...) は global_alpha を
-// ThorVG の Picture::opacity() として **画像全体に 1 回だけ** 適用するので、
+// **画像全体に 1 回だけ** 掛けるので、
 // これで本来のグループ不透明度になる。
 //
 // 焼き直しは「サイズ / スケールが変わったとき」と「変数 or 言語が変わった
@@ -6733,7 +6733,7 @@ element_ptr LayoutBuilder::build_atlas_image(const picojson::object& o)
 // image — 単一の画像ファイルをパス指定で読み込み、 与えられた bounds に
 // アスペクト比維持で fit 描画する飾り要素 (atlas 非依存)。
 //   { "type": "image", "image": "resources/logo.png", "at": [x,y,w,h] }
-// "image" のパスは resource_loader (Storages VFS) で解決 → stb / ThorVG で
+// "image" のパスは resource_loader (Storages VFS) で解決 → stb (SVG はベクタ画像の受け持ち) で
 // mem:// image widget レジストリ — registerImage でバイトが差し替わった際に、
 // 構築済みの image を set_image で再デコードして即時反映するための対応表。
 //   build_image が mem:// image を登録 → ホストが registerImage(key,..) 後に
