@@ -142,6 +142,13 @@ namespace cycfi::elements
       void                    hover_focus(bool on);
       bool                    hover_focus() const;
 
+      // How far a scroller moves, in view units, for a scroll() amount of 1.
+      // The default (1) suits hosts that already pass distances. Hosts that
+      // pass wheel notches (1 = one notch), which step-based elements count,
+      // set this to the distance per notch.
+      void                    scroll_unit(float unit)    { _scroll_unit = unit; }
+      float                   scroll_unit() const        { return _scroll_unit; }
+
       // ナビ診断ログ (既定は無効)。 ホストが sink を差すと focus 要求 /
       // 適用の経路が 1 行ずつ出る。 フォーカスが「誰に」動かされたかの
       // 切り分け用で、 常用しない。
@@ -409,6 +416,7 @@ namespace cycfi::elements
       bool                    _arrow_focus_enter_dir = false;
       key_code                _arrow_redirect = key_code::unknown;
       bool                    _hover_focus = true;
+      float                   _scroll_unit = 1.0f;
 
       struct pad_key_binding
       {

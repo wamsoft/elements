@@ -179,6 +179,9 @@ bool run_modal(const std::string& json_utf8,
 	auto view_ptr = std::make_unique<ce::view>(
 		ce::extent{ req_w_logical, req_h_logical });
 	view_ptr->content(ce::hold_any(layout.root));
+	// ホイールは «目盛り» (1.0) で渡す (一覧・段付きスライダ等が段数として使う)。
+	// 画素で動く scroller だけ、 1 目盛りの距離に直す。
+	view_ptr->scroll_unit(kWheelScrollUnit);
 
 	// JSON の "input" ブロックで指定された view 設定 (arrow_focus_nav / pad mode
 	// / pad button binding / shortcut) を適用。 setup は content() の後でないと

@@ -23,6 +23,9 @@
 
 namespace elements_modal {
 
+//! ホイール 1 目盛り (1.0) で scroller が動く距離 (画面 JSON の座標での px)。
+constexpr float kWheelScrollUnit = 40.0f;
+
 class frame_ticker;   // virtual_scroller.h
 
 // transition_spec / app_manifest は modal.h (public) に定義済。

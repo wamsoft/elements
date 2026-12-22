@@ -943,6 +943,9 @@ bool overlay_session::start(const std::string& json_utf8,
 		ce::extent{ static_cast<float>(view_width),
 		            static_cast<float>(view_height) });
 	_impl->view->content(ce::hold_any(_impl->layout_root));
+	// ホイールは «目盛り» (1.0) で渡す (一覧・段付きスライダ等が段数として使う)。
+	// 画素で動く scroller だけ、 1 目盛りの距離に直す。
+	_impl->view->scroll_unit(kWheelScrollUnit);
 
 	// 読み上げ: 画面の名前と入場時の一言、 先に差されていた sink。
 	_impl->a11y_title_fn = std::move(layout.a11y_title);

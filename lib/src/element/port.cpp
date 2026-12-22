@@ -410,10 +410,11 @@ namespace cycfi::elements
    {
       view_limits e_limits = subject().limits(ctx);
       bool redraw = false;
+      float const unit = ctx.view.scroll_unit();
 
       if (allow_hscroll())
       {
-         double dx = (-dir.x / (e_limits.min.x - ctx.bounds.width()));
+         double dx = (-dir.x * unit / (e_limits.min.x - ctx.bounds.width()));
          if ((dx > 0 && halign() < 1.0) || (dx < 0 && halign() > 0.0))
          {
             double alx = halign() + dx;
@@ -425,7 +426,7 @@ namespace cycfi::elements
 
       if (allow_vscroll())
       {
-         double dy = (-dir.y / (e_limits.min.y - ctx.bounds.height()));
+         double dy = (-dir.y * unit / (e_limits.min.y - ctx.bounds.height()));
          if ((dy > 0 && valign() < 1.0) || (dy < 0 && valign() > 0.0))
          {
             double aly = valign() + dy;

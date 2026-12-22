@@ -153,7 +153,8 @@ int main()
 - `list` (別名 `row_list`) — **行テンプレートを行数ぶん複製する一覧**。 `"rows": N` + `"row": { …ウィジェット木… }` + `"row_size": [w,h]` / `"pitch": [dx,dy]`。 «窓» (`index` + `index_offset_var`) が «文字» までしか面倒を見ないのに対し、 こちらは**位置・当たり判定・hover・選択・件数不足行の後始末**まで持つ (下記「行テンプレートの一覧」)。
 - `group` — タイトル付きフレーム。 `"title"` + `"label_size"` + `"child"`。
 - `scroller` — スクロール領域。 `"child"` + `"id"` + `"horizontal"` (真で横) +
-  `"no_scrollbars"` + `"focusable"`。 スクロール状態を変数へ出せる:
+  `"no_scrollbars"` + `"focusable"`。 ホイール 1 目盛り (`scroll_up` / `scroll_down`) で 40px 動く。
+  スクロール状態を変数へ出せる:
   `"pos_var"` (先頭位置 0..1) / `"fraction_var"` (見えている割合 0..1) /
   `"display_var"` + `"display"` (整形済み文字列。 slider と同じ書式指定)。
   **`"pos_var"` は双方向** — 変数へ書けば本文がその位置へ送られる。 `slider` /
