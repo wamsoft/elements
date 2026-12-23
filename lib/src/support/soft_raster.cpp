@@ -1031,8 +1031,8 @@ namespace cycfi { namespace elements { namespace detail
             const float cov = cu * cv;
             if (cov > 0.0f)
             {
-               // 取る位置は画素の左上を写した点 (ThorVG と同じ)
-               const float su = u + 0.5f * (i11 + i12), sv = v + 0.5f * (i21 + i22);
+               // sample_* は画像の画素の左上を 0 とするので、中心で測った u, v から半画素引く
+               const float su = u - 0.5f, sv = v - 0.5f;
                c = down ? sample_down(src, sstride, sw, sh, su, sv, n)
                         : sample_up(src, sstride, sw, sh, su, sv);
                const std::uint32_t a = std::uint32_t(cov * 255.0f + 0.5f);
