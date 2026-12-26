@@ -392,6 +392,8 @@ int run()
       && a11y::role_from_name("group") == a11y::role::generic
       && a11y::role_from_name("list_item") == a11y::role::list_item
       && a11y::role_from_name("list") == a11y::role::list
+      && a11y::role_from_name("combo_box") == a11y::role::combo_box
+      && a11y::role_from_name("combo box") == a11y::role::combo_box
       && !a11y::role_from_name("bogus"),
       "role_from_name");
    check(a11y::state_from_name("selected") == a11y::state::selected

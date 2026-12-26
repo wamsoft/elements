@@ -4,7 +4,11 @@
    Distributed under the MIT License [ https://opensource.org/licenses/MIT ]
 =============================================================================*/
 #include <elements/a11y/accesskit_host.hpp>
-#include <elements/view.hpp>
+// ELEMENTS_A11Y_NO_VIEW: built into a host that has its own UI and none of
+// Elements' views. This file and support/a11y.cpp are then all it needs.
+#if !defined(ELEMENTS_A11Y_NO_VIEW)
+# include <elements/view.hpp>
+#endif
 
 #include <accesskit.h>
 
@@ -80,6 +84,7 @@ namespace cycfi::elements::a11y
             case role::status:               return ACCESSKIT_ROLE_STATUS;
             case role::list:                 return ACCESSKIT_ROLE_LIST;
             case role::list_item:            return ACCESSKIT_ROLE_LIST_ITEM;
+            case role::combo_box:            return ACCESSKIT_ROLE_COMBO_BOX;
          }
          return ACCESSKIT_ROLE_GROUP;
       }
@@ -216,6 +221,9 @@ namespace cycfi::elements::a11y
             case role::list_item:
                accesskit_node_set_selected(a, n.has(state::selected));
                break;
+            case role::combo_box:
+               accesskit_node_set_expanded(a, n.has(state::expanded));
+               break;
             default:
                break;
          }
@@ -234,6 +242,9 @@ namespace cycfi::elements::a11y
             accesskit_node_add_action(a, ACCESSKIT_ACTION_FOCUS);
          if (n.actions & bit(action::click))
             accesskit_node_add_action(a, ACCESSKIT_ACTION_CLICK);
+         if (n.role == role::combo_box && (n.actions & bit(action::click)))
+            accesskit_node_add_action(a, n.has(state::expanded)
+               ? ACCESSKIT_ACTION_COLLAPSE : ACCESSKIT_ACTION_EXPAND);
          if (n.actions & bit(action::increment))
             accesskit_node_add_action(a, ACCESSKIT_ACTION_INCREMENT);
          if (n.actions & bit(action::decrement))
@@ -469,6 +480,17 @@ namespace cycfi::elements::a11y
             self->active_changed(false);
       }
 
+      bool is_expanded(accesskit_node_id target)
+      {
+         std::lock_guard lock(mtx);
+         auto r = reverse.find(target);
+         if (r == reverse.end())
+            return false;
+         auto it = slots.find(r->second.first);
+         auto const* n = it == slots.end() ? nullptr : it->second.snap.find(r->second.second);
+         return n && n->has(state::expanded);
+      }
+
       static void on_action(accesskit_action_request* req, void* ud)
       {
          auto* self = static_cast<impl*>(ud);
@@ -477,6 +499,12 @@ namespace cycfi::elements::a11y
          {
             case ACCESSKIT_ACTION_FOCUS:      act = action::focus; break;
             case ACCESSKIT_ACTION_CLICK:      act = action::click; break;
+            case ACCESSKIT_ACTION_EXPAND:
+            case ACCESSKIT_ACTION_COLLAPSE:
+               // Clicking a combo box toggles its list.
+               if (self->is_expanded(req->target_node) != (req->action == ACCESSKIT_ACTION_EXPAND))
+                  act = action::click;
+               break;
             case ACCESSKIT_ACTION_INCREMENT:  act = action::increment; break;
             case ACCESSKIT_ACTION_DECREMENT:  act = action::decrement; break;
             case ACCESSKIT_ACTION_SET_VALUE:  act = action::set_value; break;
@@ -1166,6 +1194,7 @@ namespace cycfi::elements::a11y
    }
 #endif
 
+#if !defined(ELEMENTS_A11Y_NO_VIEW)
    std::unique_ptr<accesskit_host> attach_accesskit(view& v)
    {
       std::unique_ptr<accesskit_host> h;
@@ -1221,4 +1250,5 @@ namespace cycfi::elements::a11y
       v.a11y_sink(std::move(s));
       return h;
    }
+#endif
 }

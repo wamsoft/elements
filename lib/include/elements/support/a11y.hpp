@@ -53,7 +53,8 @@ namespace cycfi::elements::a11y
       progress_indicator,
       status,           // live region
       list,             // a list of list_item children (choices, a menu)
-      list_item
+      list_item,
+      combo_box         // a button opening a list; its value is the choice
    };
 
    enum class live : std::uint8_t { off, polite, assertive };
