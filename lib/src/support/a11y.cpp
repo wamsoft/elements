@@ -72,6 +72,7 @@ namespace cycfi::elements::a11y
          case role::status:               return "status";
          case role::list:                 return "list";
          case role::list_item:            return "list item";
+         case role::combo_box:            return "combo box";
       }
       return "?";
    }
@@ -87,12 +88,12 @@ namespace cycfi::elements::a11y
          {"multiline_text_input", role::multiline_text_input},
          {"progress", role::progress_indicator},
          {"progress_indicator", role::progress_indicator},
-         {"list_item", role::list_item},
+         {"list_item", role::list_item}, {"combo_box", role::combo_box},
       };
       for (auto const& [name, r] : aliases)
          if (s == name)
             return r;
-      for (int i = 0; i <= int(role::list_item); ++i)
+      for (int i = 0; i <= int(role::combo_box); ++i)
          if (s == role_name(role(i)))
             return role(i);
       return std::nullopt;

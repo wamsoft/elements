@@ -559,7 +559,7 @@ Mac で確かめる中で、ホストの既存の不具合を 3 つ直した (a1
 
 | 場所 | 中身 |
 |---|---|
-| `a11y::role` | `list` / `list_item` を追加 (選択肢の並び)。AccessKit では List / ListItem、`list_item` の `selected` は選択状態として出る |
+| `a11y::role` | `list` / `list_item` と `combo_box` を追加 (選択肢の並びと、開くと一覧が出る欄)。`combo_box` は `expanded` を開閉の状態として出し、AT の開く・閉じるは `click` として届く。AccessKit では List / ListItem、`list_item` の `selected` は選択状態として出る |
 | `a11y::role_from_name()` / `state_from_name()` | スクリプトやレイアウトファイルに書いた名前 (`"check_box"` / `"checkbox"` / `"group"` / `"text"` / `"progress"` … と `role_name()` の綴り) からロールと状態ビットを引く。elements_modal の JSON `"a11y".role` もこれを使う |
 | `accesskit_host` (Windows) | AT の操作を UIA のスレッドで受けたら、ウィンドウへメッセージで投げ直し、ウィンドウのスレッドで `perform` を呼ぶ。メッセージループで待機しているホスト (描画が止まっている静止画面) もこれで起きる。それまでは次の描画まで操作が届かなかった |
 | `accesskit_host::native_scale()` | アダプタが 1 ポイントあたり何ピクセルと数えるか (macOS は NSWindow の `backingScaleFactor`、他は 1)。高解像度でない SDL ウィンドウを Retina で使うホストは描画面がポイント単位なので、transform にこれを掛ける。掛けないと座標と大きさが半分になる |
